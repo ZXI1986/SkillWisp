@@ -153,7 +153,24 @@ function render(){
  }else if(name==='偏好设置'){
   root.append(el('p','点开任意技能或工具的名称可设置优先、静音或恢复默认。只影响主动推荐。'))
   for(let [id,r] of Object.entries(data.prefs.rules)){let l=el('div','','entry');l.append(el('strong',title(id)),el('span',r==='prefer'?'优先推荐':'已静音'),btn('恢复默认',()=>api('reset',[id])));root.append(l)}
-  heading('发送前推荐');root.append(el('p','在 Mac 菜单栏打开 SkillWisp 可暂停、恢复或启用快捷键。点选建议只修改草稿，发送由你决定。'))
+  heading('发送前推荐')
+  const modes=[
+   ['light','轻量','只用本地规则。适合省电或暂时停用模型。'],
+   ['smart','智能','本地语义匹配。优先使用已配置的 Qwen3 向量模型，不可用时使用系统句向量。'],
+   ['deep','深度','复杂任务额外交给本机 Ollama 的 Qwen 7B 判断，可能需要几秒。']
+  ]
+  for(const [key,label,desc] of modes){
+   const active=key===data.mode,line=el('div','','entry')
+   const choose=btn(active?'使用中':'切换',()=>{
+    if(key!=='deep')return api('mode',[key])
+    modal('开启深度模式',el('p','允许将当前输入的部分文本和技能名称交给这台 Mac 上的 Ollama 分析。不会读取聊天记录或自动执行。'),btn('允许本机分析',()=>{pop.close();api('mode',[key])},null,'primary'))
+   },null,active?'fav':'')
+   choose.disabled=active;choose.setAttribute('aria-label',label+'模式')
+   const copy=el('div');copy.style.flex='1 1 200px'
+   copy.append(el('strong',label),el('p',desc))
+   line.append(copy,choose);root.append(line)
+  }
+  root.append(el('p','从菜单栏为当前输入框选择项目，或清除工作流进度。采纳只会把提示加入草稿。'))
   heading('数据范围');root.append(el('p','收藏和偏好仅保存在本机。当前会话的工具授权与连接状态优先于目录。复制只生成提示词，不会启动任务。'))
  }else{
   root.append(el('p','点击名称查看详情与偏好。标有“待确认”的能力需在当前对话核实。'))

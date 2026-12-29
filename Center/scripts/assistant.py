@@ -232,13 +232,19 @@ def monthly(inv):
    if not (STATE/name).exists():save(name,report(inv,end))
    status=str(STATE/name)
   return status
+def recommendation():
+ value=read('recommendation.json',{}).get('mode')
+ return value if value in ('light','smart','deep') else 'smart'
+def set_mode(ids):
+ if not isinstance(ids,list) or len(ids)!=1 or ids[0] not in ('light','smart','deep'):raise ValueError()
+ with lock():save('recommendation.json',{'mode':ids[0]})
 def snapshot(inv):
  h=health(inv);rows=inv['rows'];flows=[]
  for title,steps in read('workflows.json',FLOWS):
   try:ids=[resolve(rows,k) for k in steps.split()]
   except ValueError:continue
   if all(rows[k]['status'] not in ('已停用','已移除') for k in ids):flows.append([title,ids])
- return dict(rows=rows,health=h,flows=flows,prefs=prefs(),stale=inv['stale'],since=inv['since'],updated=inv['time'],reports=sorted(f.stem for f in (STATE/'reports').glob('????-??.md')))
+ return dict(mode=recommendation(),rows=rows,health=h,flows=flows,prefs=prefs(),stale=inv['stale'],since=inv['since'],updated=inv['time'],reports=sorted(f.stem for f in (STATE/'reports').glob('????-??.md')))
 
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*a):pass
@@ -269,7 +275,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    length=int(self.headers['Content-Length'])
    if not 0<length<=5000:raise ValueError()
    d=json.loads(self.rfile.read(length));op=d['action']
-   if op not in ('read','refresh','save','unstar','mute','prefer','reset','report'):raise ValueError()
+   if op not in ('read','refresh','save','unstar','mute','prefer','reset','report','mode'):raise ValueError()
    srv.last=time.monotonic()
    if op=='report':
     if not re.fullmatch(r'\d{4}-\d{2}',d['month']):raise ValueError()
@@ -278,7 +284,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if op in ('read','refresh'):
      inv=refresh(op=='refresh');monthly(inv);srv.stale=inv['stale']
     else:
-     change(op,d['ids']);inv=read('inventory.json')
+     if op=='mode':set_mode(d['ids'])
+     else:change(op,d['ids'])
+     inv=read('inventory.json')
      if srv.stale:inv['stale']=True
     response=snapshot(inv)
    self.send(json.dumps(response,ensure_ascii=False).encode())
@@ -287,10 +295,10 @@ def serve():
  with http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as srv:
   srv.timeout=2;srv.keys={};srv.last=time.monotonic();srv.stale=False
   srv.addr='127.0.0.1:'+str(srv.server_port)
-  save('instance.json',dict(url='http://'+srv.addr+'/',pid=os.getpid()))
+  save('skillwisp-v2.json',dict(url='http://'+srv.addr+'/',pid=os.getpid()))
   while time.monotonic()-srv.last<1200:srv.handle_request()
 def running():
- info=read('instance.json',{});url=info.get('url','')
+ info=read('skillwisp-v2.json',{});url=info.get('url','')
  if not re.fullmatch('http://127[.]0[.]0[.]1:[0-9]{1,5}/',url):return
  try:
   with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url+'ping',timeout=0.5) as res:

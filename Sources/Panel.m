@@ -62,9 +62,11 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
 }
 - (void)present:(NSArray *)rows anchor:(NSRect)a shortcuts:(BOOL)keys {
     generation++;BOOL first=!showing;showing=YES;self.ignoresMouseEvents=NO;
-    BOOL narrow=a.size.width<510 && rows.count>1;
-    CGFloat width=MIN(a.size.width-8,MAX(304,rows.count*190+20));
-    CGFloat height=36+48*(narrow?rows.count:1);
+    BOOL flow=rows.count>1;
+    BOOL narrow=flow&&(_expanded||a.size.width<510);
+    NSUInteger visible=MIN(rows.count,_expanded?6:3);
+    CGFloat width=MIN(a.size.width-8,narrow?394:MAX(324,visible*190+20));
+    CGFloat height=36+48*(narrow?visible:1)+(flow?36:0);
     target=[self desired:a size:NSMakeSize(width,height)];
     NSRect rect=NSMakeRect(0,0,width,height);
     NSView *body=[[NSView alloc]initWithFrame:rect];body.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
@@ -83,22 +85,42 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
     }
     NSImageView *mark=[NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"sparkles" accessibilityDescription:nil]];
     mark.frame=NSMakeRect(16,height-26,15,15);mark.contentTintColor=NSColor.systemTealColor;[body addSubview:mark];
-    [body addSubview:text(@"技能建议",NSMakeRect(36,height-27,80,17),12,YES)];
-    NSString *hint=keys?@"Tab 选首项   Esc 收起":@"点选加入草稿";
-    NSTextField *note=text(hint,NSMakeRect(101,height-26,width-140,16),11,NO);note.alignment=NSTextAlignmentRight;[body addSubview:note];
+    NSString *title=flow?[NSString stringWithFormat:@"%@ · %lu 步",rows.count>2?@"建议工作流":@"建议组合",(unsigned long)rows.count]:@"技能建议";
+    [body addSubview:text(title,NSMakeRect(36,height-27,120,17),12,YES)];
+    NSString *hint=_discussion?@"先讨论":keys?@"Tab 首项  Esc 收起":(_source?:@"点选加入草稿");
+    NSTextField *note=text(hint,NSMakeRect(144,height-26,width-184,16),11,NO);
+    note.alignment=NSTextAlignmentRight;[body addSubview:note];
+    if(flow){
+        Tile *more=[self button:NSMakeRect(11,6,84,27) tag:-3];
+        more.title=_expanded?@"收起步骤 ↑":@"查看步骤 ↓";more.font=[NSFont systemFontOfSize:12];
+        [body addSubview:more];
+        Tile *apply=[self button:NSMakeRect(width-126,6,113,27) tag:-2];
+        apply.title=_discussion?@"加入讨论计划":@"采纳完整流程";
+        apply.font=[NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        apply.contentTintColor=NSColor.controlAccentColor;
+        apply.layer.backgroundColor=[NSColor.controlAccentColor colorWithAlphaComponent:.10].CGColor;
+        [body addSubview:apply];
+        if(width>350)[body addSubview:text(_discussion?@"后续等待确认":@"点选单步可单独使用",NSMakeRect(104,11,width-233,16),11,NO)];
+    }
     Tile *close=[self button:NSMakeRect(width-35,height-30,24,24) tag:-1];
     close.image=[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"收起"];close.contentTintColor=NSColor.secondaryLabelColor;[body addSubview:close];
-    CGFloat cell=floor((width-16)/(narrow?1:rows.count));
-    for(NSInteger i=0;i<(NSInteger)rows.count;i++){
+    CGFloat cell=floor((width-16)/(narrow?1:visible));
+    for(NSInteger i=0;i<(NSInteger)visible;i++){
         NSDictionary *r=rows[i];NSString *key=r[@"id"];
-        CGFloat x=8+(narrow?0:i*cell),y=6+(narrow?48*(rows.count-1-i):0);
+        CGFloat x=8+(narrow?0:i*cell),y=6+(flow?36:0)+(narrow?48*(visible-1-i):0);
         Tile *b=[self button:NSMakeRect(x,y,cell,46) tag:i];
-        NSImage *sym=[NSImage imageWithSystemSymbolName:@[@"sparkle.magnifyingglass",@"square.on.square",@"wand.and.stars"][i] accessibilityDescription:nil];
+        NSImage *sym=[NSImage imageWithSystemSymbolName:@[@"sparkle.magnifyingglass",@"square.on.square",@"wand.and.stars"][i%3] accessibilityDescription:nil];
         NSImageView *ic=[NSImageView imageViewWithImage:sym];ic.frame=NSMakeRect(x+10,y+13,19,19);
-        ic.contentTintColor=@[NSColor.systemTealColor,NSColor.systemIndigoColor,NSColor.systemOrangeColor][i];
-        [body addSubview:ic];[body addSubview:text(r[@"title"],NSMakeRect(x+36,y+22,cell-40,19),13,YES)];
+        ic.contentTintColor=@[NSColor.systemTealColor,NSColor.systemIndigoColor,NSColor.systemOrangeColor][i%3];
+        if(flow){
+            NSTextField *num=text([NSString stringWithFormat:@"%02ld",(long)i+1],NSMakeRect(x+7,y+13,27,19),12,YES);
+            num.textColor=i==0?NSColor.controlAccentColor:NSColor.secondaryLabelColor;
+            [body addSubview:num];
+        }else [body addSubview:ic];
+        [body addSubview:text(r[@"title"],NSMakeRect(x+36,y+22,cell-40,19),13,YES)];
         [body addSubview:text(ShortName(key),NSMakeRect(x+36,y+5,cell-40,16),11,NO)];
         [b setAccessibilityLabel:r[@"title"]];b.toolTip=key;
+        if(_discussion&&i>0){b.enabled=NO;b.toolTip=@"当前只讨论需求，确认后再开始后续步骤";}
         [body addSubview:b positioned:NSWindowAbove relativeTo:nil];
     }
     BOOL reduce=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
