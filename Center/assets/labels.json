@@ -1,0 +1,22 @@
+{
+ "mattpocock-skills:grill-me":["需求与调研","需求访谈"],
+ "mattpocock-skills:grill-with-docs":["需求与调研","访谈与决策记录"],
+ "mattpocock-skills:grilling":["需求与调研","深入追问"],
+ "mattpocock-skills:prototype":["需求与调研","原型验证"],
+ "mattpocock-skills:domain-modeling":["需求与调研","领域建模"],
+ "mattpocock-skills:code-review":["工程交付","代码评审"],
+ "mattpocock-skills:diagnosing-bugs":["工程交付","故障诊断"],
+ "mattpocock-skills:tdd":["工程交付","测试驱动开发"],
+ "impeccable":["产品与界面","界面设计"],
+ "dashboard-design":["产品与界面","看板设计"],
+ "make-interfaces-feel-better":["产品与界面","交互打磨"],
+ "imagegen":["设计","图像生成"],
+ "openai-docs":["系统","OpenAI 文档"],
+ "skill-creator":["系统","创建技能"],
+ "skill-installer":["系统","安装技能"],
+ "spreadsheets:Spreadsheets":["办公","Excel 表格分析"],
+ "presentations:Presentations":["办公","演示文稿"],
+ "pdf:pdf":["办公","PDF 处理"],
+ "documents:documents":["办公","Word 文档"],
+ "plan:plan":["系统","实施计划"]
+}

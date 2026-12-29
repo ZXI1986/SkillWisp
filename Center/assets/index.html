@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="local" content="__LOCAL_KEY__"><title>命令中心 · SkillWisp</title><link rel="stylesheet" href="style.css"><script src="main.js" defer></script></head>
+<body>
+<aside><div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect fill="currentColor" width="32" height="32" rx="9"/><path d="M11 11H8a3 3 0 1 1 3-3v16a3 3 0 1 1-3-3h16a3 3 0 1 1-3 3V8a3 3 0 1 1 3 3Z" fill="none" stroke="#fff" stroke-width="2"/></svg>SkillWisp</div><nav id="nav"></nav><small>本机目录</small></aside>
+<main><header><label id="magnify"><input id="search" type="search" placeholder="搜索技能或任务" aria-label="搜索技能或任务" autocomplete="off"><kbd>⌘ K</kbd></label><button id="sync" aria-label="刷新目录" title="刷新目录">刷新</button><button id="theme" aria-label="切换外观"></button></header>
+<section><div id="alert" role="alert"></div><div class="row"><h1 id="title">载入本机目录</h1><span id="time"></span></div>
+<div id="categories"></div><div id="content" aria-live="polite"></div></section></main>
+<dialog id="pop"><form method="dialog"><button aria-label="关闭" id="close">关闭</button></form><h2 id="detail"></h2><div id="info"></div></dialog>
+<output role="status" id="toast" hidden></output></body></html>

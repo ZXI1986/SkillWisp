@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.zxi1986.SkillWisp</string>
+<key>CFBundleName</key><string>SkillWisp</string>
+<key>CFBundleDisplayName</key><string>SkillWisp</string>
+<key>CFBundleExecutable</key><string>SkillWisp</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAccessibilityUsageDescription</key><string>仅在 Codex 输入框中识别技能需求，点击建议后添加提示词。不会发送、上传或保存草稿。</string>
+</dict></plist>
