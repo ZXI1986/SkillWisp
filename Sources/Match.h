@@ -8,3 +8,5 @@ NSDictionary *ProjectHints(NSURL *directory);
 NSString *Instruction(NSArray *steps, BOOL discuss);
 NSArray *AllowedSkills(NSDictionary *rows, NSDictionary *prefs);
 NSArray *ReadFlows(NSString *path);
+BOOL Sensitive(NSString *s);
+NSString *Reason(NSDictionary *r);

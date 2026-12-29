@@ -34,6 +34,13 @@ NSArray *ReadFlows(NSString *path){
 NSArray *AllowedSkills(NSDictionary *rows,NSDictionary *prefs){
     NSMutableArray *result=[NSMutableArray array];
     if(![rows isKindOfClass:NSDictionary.class])return result;
+    NSCountedSet *names=[NSCountedSet set];
+    for(NSString *k in rows){
+        NSDictionary *r=rows[k];
+        if([r isKindOfClass:NSDictionary.class]&&[r[@"kind"] isEqual:@"技能"]&&
+           [@[@"已注册",@"手动调用",@"本地文件"] containsObject:r[@"status"]])
+            [names addObject:ShortName(k).lowercaseString];
+    }
     for(NSString *key in [rows.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSDictionary *r=rows[key];
         if(![r isKindOfClass:NSDictionary.class]||![r[@"kind"] isEqual:@"技能"]||
@@ -42,7 +49,7 @@ NSArray *AllowedSkills(NSDictionary *rows,NSDictionary *prefs){
         NSString *name=ShortName(key).lowercaseString;
         if([@[@"command-assistant",@"grilling"] containsObject:name])continue;
         NSString *title=[r[@"title"] isKindOfClass:NSString.class]?r[@"title"]:ShortName(key);
-        [result addObject:@{@"id":key,@"title":title,@"desc":[r[@"desc"] isKindOfClass:NSString.class]?r[@"desc"]:@""}];
+        [result addObject:@{@"id":key,@"title":title,@"ambiguous":@([names countForObject:name]>1),@"desc":[r[@"desc"] isKindOfClass:NSString.class]?r[@"desc"]:@""}];
     }
     return result;
 }
@@ -117,11 +124,20 @@ NSDictionary *ProjectHints(NSURL *directory){
 NSString *Instruction(NSArray *steps,BOOL discuss){
     if(!steps.count)return @"";
     NSMutableArray *names=[NSMutableArray array];
-    for(NSDictionary *r in steps)[names addObject:r[@"id"]];
-    if(steps.count==1&&!discuss)return [NSString stringWithFormat:@"请使用技能「%@」协助我。",names.firstObject];
-    return [NSString stringWithFormat:@"建议流程「%@」。%@",
-        [names componentsJoinedByString:@" → "],
-        discuss?@"当前只讨论需求，不改代码。实施前先给计划，等我确认。":@"从第一步开始，后续步骤等我确认。"];
+    for(NSDictionary *r in steps){
+        NSString *skill=[r[@"ambiguous"] boolValue]?r[@"id"]:ShortName(r[@"id"]);
+        [names addObject:[@"$" stringByAppendingString:skill]];
+    }
+    NSString *prefix=[names componentsJoinedByString:@" "];
+    if(discuss)return [prefix stringByAppendingString:@" 只讨论需求，不改代码。实施前先给计划，等我确认。 "];
+    return [prefix stringByAppendingString:steps.count>1?@" 按顺序从第一步开始，后续等我确认。 ":@" "];
+}
+NSString *Reason(NSDictionary *r){
+    NSDictionary *why=@{@"grill-me":@"先用提问厘清目标与限制",@"impeccable":@"检查布局、层次与可读性",
+      @"ui-ux-pro-max":@"细化视觉风格、配色与字体",@"make-interfaces-feel-better":@"打磨动效与操作反馈",
+      @"spreadsheets":@"先整理数字、核算和汇总数据",@"presentations":@"把结论转成适合展示的页面",
+      @"imagegen":@"把描述转为图片或图标",@"code-review":@"复核改动与遗漏",@"prototype":@"先验证界面结构和操作路径"};
+    return why[nameOf(r)]?:[NSString stringWithFormat:@"与「%@」的任务描述相符",r[@"title"]];
 }
 static NSArray *clauses(NSString *s){
     NSString *split=replace(s,@"(?:[，。；;！!？?\\n,]+|然后|之后再|接下来|接着|最后|并且|再帮我|但是|不过|而是|只想|(?=再做|再给|再把|改为|改成|换成|先讨论|先探讨|先聊聊)|\\bthen\\b|\\bbut\\b)",@"\n");
@@ -148,7 +164,11 @@ static void addStep(NSMutableArray *steps,NSDictionary *row){
 static NSString *canonical(NSString *s){
     return replace(normalized(s),@"一(个|张|份|套|幅)|那么一个|这么一个",@"$1");
 }
+BOOL Sensitive(NSString *s){
+    return has(s,@"私钥|验证码|密码|口令|密钥|password|passwd|bearer\\s+|sk-[a-z0-9_-]{12,}|gh[pousr]_|github_pat_|(?:access[_-]?token|api[_-]?key|secret|token|authorization)\\s*[:=]|-----BEGIN[^\\n]*PRIVATE KEY|银行卡|身份证");
+}
 static BOOL manual(NSString *s){
+    if(Sensitive(s))return YES;
     return has(s,@"^(?:/|请使用技能「|建议流程「)|(?:^|\\s)[$@][a-zA-Z]|暂停推荐|不推荐技能|不用技能|不要推荐|不要用技能|无需推荐|\\x{fffc}|sk-[a-z0-9_-]{12,}|password\\s*=|私钥|验证码|access[_-]?token\\s*[:=]|bearer\\s+\\S+");
 }
 static NSInteger lexical(NSDictionary *row,NSString *text,NSDictionary *rules){
@@ -170,11 +190,12 @@ static NSInteger lexical(NSDictionary *row,NSString *text,NSDictionary *rules){
 NSDictionary *Recommend(NSString *draft, NSDictionary *rows, NSDictionary *prefs, NSDictionary *rules, NSDictionary *ctx){
     if(![draft isKindOfClass:NSString.class]||draft.length<2||draft.length>65536||manual(draft))return @{};
     NSString *all=normalized(draft);
-    if(has(all,@"^(好的?|谢谢|嗯|行|ok|收到|明白了|知道了|算了|可以的?|先这样|不用了|没问题)[。！!]*$"))return @{};
+    if(has(all,@"^(晚安|早上好|辛苦了|明天再聊吧，晚安|先不用做|先别做|先不做|暂时不用做|只是聊聊|随便聊聊|好的?|谢谢|嗯|行|ok|收到|明白了|知道了|算了|可以的?|先这样|不用了|没问题)[。！!]*$"))return @{};
     NSArray *pool=AllowedSkills(rows,prefs);
     if(!pool.count)return @{};
     NSMutableDictionary *index=[NSMutableDictionary dictionary];
     for(NSDictionary *r in pool){
+        if([r[@"ambiguous"] boolValue])continue;
         NSString *name=nameOf(r);index[name]=r;
         for(NSString *suffix in @[@"finance-dashboard",@"product-review",@"liquid-glass"])
             if([name hasSuffix:suffix])index[suffix]=r;
@@ -207,31 +228,65 @@ NSDictionary *Recommend(NSString *draft, NSDictionary *rows, NSDictionary *prefs
     NSMutableSet *omit=[NSMutableSet set],*stars=[NSMutableSet set];
     for(NSArray *fav in prefs[@"stars"])if([fav isKindOfClass:NSArray.class])[stars addObjectsFromArray:fav];
     NSArray *parts=clauses(draft);
-    if(parts.count>96)parts=[[parts subarrayWithRange:NSMakeRange(0,40)] arrayByAddingObjectsFromArray:[parts subarrayWithRange:NSMakeRange(parts.count-56,56)]];
+    // Keep high-information clauses throughout the draft, with evenly spaced context.
+    NSMutableIndexSet *important=[NSMutableIndexSet indexSet];
+    [parts enumerateObjectsUsingBlock:^(NSString *piece,NSUInteger i,BOOL *stop){
+        if(has(piece,@"帮我|请|需要|希望|想要|能不能|能否|不要|不用|暂不|只讨论|给我|整理|设计|生成|优化|分析|改进|做个|做一|再做|汇总|做成|不够|报错|崩溃|\\b(please|could|need|make|fix)\\b"))
+            [important addIndex:i];
+    }];
+    if(parts.count>96){
+        NSMutableIndexSet *keep=[NSMutableIndexSet indexSet];
+        for(NSUInteger n=0;n<32;n++)[keep addIndex:n*(parts.count-1)/31];
+        [important enumerateIndexesUsingBlock:^(NSUInteger i,BOOL *stop){
+            if(keep.count<96)[keep addIndex:i];else *stop=YES;
+        }];
+        for(NSUInteger i=0;keep.count<96;i++)[keep addIndex:i%2?i/2:parts.count-1-i/2];
+        parts=[parts objectsAtIndexes:keep];
+        [important removeAllIndexes];
+        for(NSUInteger i=0;i<parts.count;i++)if(has(parts[i],@"请|帮我|需要|做成|生成|不够|想要|讨论|希望|优化|不要"))[important addIndex:i];
+    }
+    BOOL design=has(all,@"界面|页面|排版|视觉|外观|样式|浮条|弹窗|(?:ui|ux)(?![a-z])|布局|配色|控件|菜单|导航栏|网页");
+    BOOL dissatisfied=has(all,@"不够|老气|过时|难看|太土|很土|不好看|不太好看|不协调|不美观|太乱|有点乱|有点土|太挤|很挤|凌乱|拥挤|粗糙|杂乱|违和|别扭|不舒服|不精致|不优雅|太丑|像半成品|廉价感|乱糟糟|丑|cluttered|ugly|looksdated");
+    BOOL visual=design&&dissatisfied&&!has(all,@"不要.{0,6}(设计|美化|改界面|改ui)|不需要.{0,4}(设计|美化)|只是举例|只是测试|举个例子");
+    BOOL ambiguous=has(all,@"不太对|怎么办|总觉得|不方便|太麻烦|看不懂|不够|怎么弄|有点怪");
+    NSString *sensitivity=ctx[@"sensitivity"]?:@"balanced";
+    BOOL quiet=[sensitivity isEqual:@"quiet"],active=[sensitivity isEqual:@"active"];
     BOOL smart=![ctx[@"mode"] isEqual:@"light"];
     NSMutableDictionary *scores=[NSMutableDictionary dictionary],*positions=[NSMutableDictionary dictionary];
     NSMutableSet *positive=[NSMutableSet set];
     NSDictionary *(^worker)(NSDictionary *)=ctx[@"worker"];
     NSMutableArray *queries=[NSMutableArray array];
     if(smart&&worker){
-        for(NSUInteger i=0;i<parts.count;i++)if(i<5||i+7>=parts.count)[queries addObject:parts[i]];
+        if(parts.count>1&&draft.length<=480)[queries addObject:draft];
+        [important enumerateIndexesUsingBlock:^(NSUInteger i,BOOL *stop){
+            if(queries.count<10)[queries addObject:parts[i]];else *stop=YES;
+        }];
+        if(parts.count&&![queries containsObject:parts.lastObject])[queries addObject:parts.lastObject];
+        for(NSString *sentence in parts)if(queries.count<12&&![queries containsObject:sentence])[queries addObject:sentence];
     }
     NSArray *matches=queries.count?worker(@{@"texts":queries})[@"matches"]:nil;
+    NSDictionary *whole=(queries.count&&[queries[0] isEqual:draft]&&matches.count)?matches.firstObject:nil;
+    BOOL uncertain=NO;
+    NSString *weakName=nil;
     NSUInteger pos=0;
     for(NSString *sentence in parts){
         ++pos;
         NSString *text=canonical(sentence);
         BOOL negative=has(text,@"不要|不用|不需要|不想|先别|别再|不急着|不着急|不做|不画|暂缓|跳过|无需|禁止|不必|忽略|别画|别做|don['’]?t|donot|skip|without|暂不做|不要再|不再做");
-        BOOL past=has(text,@"已(经)?(用过|做好|做完|完成|处理完|分析完|生成了)|刚才(是|在)|只(是|是在)测试|刚刚是在");
+        BOOL past=has(text,@"举个例子|例如|比如|只是举例|已(经)?(用过|做好|做完|完成|处理完|分析完|生成了)|刚才(是|在)|只(是|是在)测试|刚刚是在");
         BOOL blocked=negative||past;
         BOOL meaningful=has(text,@"提交|程序|汇总|讲给|加总|退出|打开|整理|按月|我|请|想|做|帮|先|需要|要|再|优化|设计|分析|问题|结果|生成|准备|看看|讨论|汇报|怎么|[a-z]{4,}");
         NSString *target=nil;
         NSUInteger qi=[queries indexOfObject:sentence];
         if(qi<matches.count){
             NSDictionary *hit=matches[qi];
-            if([hit[@"score"] floatValue]>=.68&&[hit[@"margin"] floatValue]>=.06)target=hit[@"name"];
+            float confidence=[hit[@"score"] floatValue], gap=[hit[@"margin"] floatValue];
+            if(confidence>=.68&&gap>=.06)target=hit[@"name"];
+            else if(confidence>=(active?.53:.60)&&gap>=.01&&index[hit[@"name"]]&&!blocked&&meaningful){
+                weakName=hit[@"name"];
+            }
         }
-        if(!target&&smart&&meaningful&&(pos<=5||pos+7>parts.count)){
+        if(!target&&smart&&meaningful&&(qi!=NSNotFound||pos<=5||pos+7>parts.count)){
             target=semantic(sentence,pool,ctx[@"examples"]);
         }
         if(has(text,@"(梳理|理清|讨论).{0,6}需求|需求.{0,5}(理清|梳理)|先问我"))target=@"grill-me";
@@ -261,6 +316,22 @@ NSDictionary *Recommend(NSString *draft, NSDictionary *rows, NSDictionary *prefs
         }
     }
     for(NSString *alias in index.allKeys)if([omit containsObject:nameOf(index[alias])])[index removeObjectForKey:alias];
+    if(visual){
+        if(!has(all,@"创建技能|开发技能|编写技能|制作技能|创建skill|修改技能")){
+            [scores removeObjectForKey:@"skill-creator"];[index removeObjectForKey:@"skill-creator"];
+        }
+        if(!has(all,@"动效|动画|过渡|交互反馈|微交互"))[scores removeObjectForKey:@"make-interfaces-feel-better"];
+        for(NSString *n in @[@"impeccable",@"ui-ux-pro-max"]){
+            if(index[n]){scores[n]=[n isEqual:@"impeccable"]?@40:@35;positions[n]=@0;}
+        }
+    }
+    NSString *topic=whole[@"name"];
+    if(!scores.count&&topic&&index[topic]&&[whole[@"score"] floatValue]>=.7&&[whole[@"margin"] floatValue]>=.06&&!omit.count){
+        scores[topic]=@8;positions[topic]=@1;
+    }
+    if(!scores.count&&weakName&&index[weakName]&&!omit.count&&!hold&&!quiet){
+        uncertain=YES;scores[weakName]=@4;positions[weakName]=@1;
+    }
     if(hold||[scores[@"grill-me"] integerValue]>=18){
         if(scores[@"grill-with-docs"])addStep(steps,index[@"grill-with-docs"]);
         else addStep(steps,index[@"grill-me"]?:index[@"grill-with-docs"]);
@@ -323,14 +394,18 @@ NSDictionary *Recommend(NSString *draft, NSDictionary *rows, NSDictionary *prefs
         }
     }
     BOOL deep=NO;
-    if(worker&&[ctx[@"mode"] isEqual:@"deep"]&&!hold&&!follow&&(!steps.count||all.length>=42||explicitFlow)){
+    BOOL reconsider=!visual&&!hold&&!follow&&!omit.count&&(uncertain||ambiguous||(!steps.count&&all.length>6)||explicitFlow||parts.count>=5);
+    if(worker&&([ctx[@"mode"] isEqual:@"deep"]||([ctx[@"allow7B"] boolValue]&&smart))&&reconsider){
+        void (^preview)(NSDictionary *)=ctx[@"preview"];
+        if(preview&&steps.count&&!uncertain)preview(@{@"steps":[steps copy],@"hold":@(hold)});
         NSMutableArray *names=[NSMutableArray array];
         for(NSDictionary *r in pool)if(index[nameOf(r)])[names addObject:nameOf(r)];
         NSString *input=draft;
         if(draft.length>2400){
             NSRange a=[draft rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,1050)];
             NSRange b=[draft rangeOfComposedCharacterSequencesForRange:NSMakeRange(draft.length-1300,1300)];
-            input=[NSString stringWithFormat:@"%@ … %@",[draft substringWithRange:a],[draft substringWithRange:b]];
+            input=[queries componentsJoinedByString:@"，"];
+            if(!input.length)input=[NSString stringWithFormat:@"%@ … %@",[draft substringWithRange:a],[draft substringWithRange:b]];
         }
         if(names.count){
             NSArray *proposed=worker(@{@"deep":@YES,@"names":names,@"text":input})[@"deep"];
@@ -338,6 +413,7 @@ NSDictionary *Recommend(NSString *draft, NSDictionary *rows, NSDictionary *prefs
             for(NSString *k in proposed)if([names containsObject:k])addStep(filtered,index[k]);
             if(filtered.count){
                 deep=YES;
+                if(uncertain){[steps removeAllObjects];uncertain=NO;}
                 for(NSDictionary *r in steps)addStep(filtered,r);
                 steps=filtered;
             }
@@ -345,7 +421,8 @@ NSDictionary *Recommend(NSString *draft, NSDictionary *rows, NSDictionary *prefs
     }
     if(hold&&steps.count&&!([nameOf(steps[0]) hasPrefix:@"grill-"]))return @{};
     if(!hold&&steps.count==1&&!explicitFlow&&has(all,@"^我(只是|刚才|刚刚).{0,4}测试"))return @{};
-    return @{@"steps":steps,@"hold":@(hold),@"deep":@(deep),@"omit":omit.allObjects,@"project":@(projectTask&&tags.count>0)};
+    if(quiet&&steps.count==1&&[scores[nameOf(steps.firstObject)] integerValue]<8&&!hold&&!deep&&!visual&&![ctx[@"manual"] boolValue])uncertain=YES;
+    return @{@"steps":steps,@"visual":@(visual),@"weak":@(uncertain),@"reconsider":@(reconsider),@"hold":@(hold),@"deep":@(deep),@"omit":omit.allObjects,@"project":@(projectTask&&tags.count>0)};
 }
 NSArray *Matches(NSString *draft,NSDictionary *rows,NSDictionary *prefs,NSDictionary *rules){
     return Recommend(draft,rows,prefs,rules,@{})[@"steps"]?:@[];

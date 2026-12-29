@@ -43,10 +43,15 @@ async function api(action='read',ids=[],month){
 function go(t){category='';tab=t;q.value='';render();window.scrollTo(0,0)}
 function modal(title,...nodes){$('detail').textContent=title;$('info').replaceChildren(...nodes);if(!pop.open)pop.showModal()}
 const title=k=>rows[k]?.title||k, fixed=k=>rows[k]?.id||k
+function mention(id){
+ if(rows[id]?.kind!=='技能')return fixed(id)
+ const tail=id.split(':').pop()
+ const same=Object.keys(rows).filter(k=>rows[k].kind==='技能'&&!invalid(k)&&k.split(':').pop().toLowerCase()===tail.toLowerCase())
+ return '$'+(same.length>1?id:tail)
+}
 function promptFor(ids){
- const names=ids.map(id=>title(id)+'（'+fixed(id)+'）')
- if(ids.length>1)return '请用中文按以下顺序协助我：'+names.join(' → ')+'。请先核对可用性，说明第一步和需要我确认的环节。我的目标是：'
- return '请使用'+names[0]+'，用中文帮我处理以下任务：'
+ const names=ids.map(mention).join(' ')
+ return names+(ids.length>1?' 按顺序从第一步开始，后续等我确认。 ':' ')
 }
 async function copy(ids){
  const text=promptFor(ids)
@@ -62,7 +67,7 @@ function details(ids,name){
  let lines=[]
  for(const id of ids){
   let r=rows[id],n=data.health.counts[id]||{}
-  lines.push(el('strong',title(id)),el('code',id),el('p',r?[r.cat,r.source,r.status].join(' · '):'暂不可用'))
+  lines.push(el('strong',title(id)),el('code',mention(id)),el('p',r?[r.cat,r.source,r.status].join(' · '):'暂不可用'))
   if(r?.desc)lines.push(el('p',r.desc))
   lines.push(el('p','近 30 天　推荐 '+(n.suggest||0)+'　采纳 '+(n.accept||0)+'　拒绝 '+(n.decline||0)+'　成功 '+(n.used||0)+'　失败 '+(n.failed||0)))
   let box=el('div','','row')
@@ -84,7 +89,7 @@ function card(ids,name){
  badge.append(icon(ic))
  const open=btn(name,()=>details(ids,name),null,'jump');open.prepend(badge)
  top.append(open,star(ids));a.append(top)
- a.append(combo?el('div',ids.map(title).join(' → '),'path'):el('code',ids[0]))
+ a.append(combo?el('div',ids.map(title).join(' → '),'path'):el('code',mention(ids[0])))
  const bottom=el('div','','tools'),flag=data.prefs.rules[ids[0]]
  let mode=combo?ids.length+' 个步骤':(r?.cat||'')+' · '+(flag==='prefer'?'优先':flag==='mute'?'已静音':r?.status||'待确认')
  if(ids.some(invalid))mode='包含失效项'
@@ -170,6 +175,21 @@ function render(){
    copy.append(el('strong',label),el('p',desc))
    line.append(copy,choose);root.append(line)
   }
+  function setting(key,name,options){
+   const line=el('label','','entry'),select=el('select')
+   select.setAttribute('aria-label',name)
+   for(const [value,text] of options)select.add(new Option(text,value,false,data.settings[key]===value))
+   select.onchange=()=>api('setting',[key,select.value])
+   line.append(el('strong',name),select);root.append(line)
+  }
+  if(data.mode==='smart'){
+   setting('local7B','智能模式下的本机 7B 复核',[['ask','首次需要时提醒'],['allow','允许按需复核'],['deny','关闭']])
+   root.append(el('p','开启后，疑难任务的部分文本和候选技能名可交给本机 Ollama 复核。模型不可用时自动降级。'))
+  }
+  heading('悬浮提示')
+  setting('sensitivity','自动推荐灵敏度',[['quiet','安静'],['balanced','平衡'],['active','积极']])
+  setting('shortcut','快速搜索',[['option','⌥ Space'],['shift','⇧ ⌥ Space'],['control','⌃ ⌥ Space'],['off','关闭快捷键']])
+  root.append(el('p','仅在 Codex 前台生效。冲突时请查看菜单栏状态并更换快捷键。选中文字后点胶囊可单独分析选区。'))
   root.append(el('p','从菜单栏为当前输入框选择项目，或清除工作流进度。采纳只会把提示加入草稿。'))
   heading('数据范围');root.append(el('p','收藏和偏好仅保存在本机。当前会话的工具授权与连接状态优先于目录。复制只生成提示词，不会启动任务。'))
  }else{

@@ -6,11 +6,11 @@
 <key>CFBundleDisplayName</key><string>SkillWisp</string>
 <key>CFBundleExecutable</key><string>SkillWisp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>CFBundleIconFile</key><string>SkillWisp.icns</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSAccessibilityUsageDescription</key><string>仅在 Codex 输入框中识别技能需求，点击建议后添加提示词。不会代发消息或保存草稿。仅主动开启深度模式时交给本机 Ollama 分析。</string>
+<key>NSAccessibilityUsageDescription</key><string>仅识别 Codex 输入框和主动选中的文字，点击建议后添加提示词。不会代发消息或保存草稿。按模型偏好使用本机 Ollama。</string>
 </dict></plist>

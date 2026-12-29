@@ -93,7 +93,7 @@ def classify(text, names):
            'options': {'temperature': 0, 'num_predict': 60, 'num_ctx': 4096},
            'messages': [{'role': 'system', 'content': instruction},
                         {'role': 'user', 'content': text}]}
-    answer = json.loads(request('chat', doc, 20)['message']['content'])
+    answer = json.loads(request('chat', doc, 4.8)['message']['content'])
     return list(dict.fromkeys(names[i] for i in answer['steps']
                               if type(i) is int and 0 <= i < len(names)))[:6]
 

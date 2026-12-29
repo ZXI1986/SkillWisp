@@ -118,8 +118,8 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
             [body addSubview:num];
         }else [body addSubview:ic];
         [body addSubview:text(r[@"title"],NSMakeRect(x+36,y+22,cell-40,19),13,YES)];
-        [body addSubview:text(ShortName(key),NSMakeRect(x+36,y+5,cell-40,16),11,NO)];
-        [b setAccessibilityLabel:r[@"title"]];b.toolTip=key;
+        [body addSubview:text(_expanded?Reason(r):[@"$" stringByAppendingString:ShortName(key)],NSMakeRect(x+36,y+5,cell-40,16),11,NO)];
+        [b setAccessibilityLabel:r[@"title"]];b.toolTip=Reason(r);
         if(_discussion&&i>0){b.enabled=NO;b.toolTip=@"当前只讨论需求，确认后再开始后续步骤";}
         [body addSubview:b positioned:NSWindowAbove relativeTo:nil];
     }

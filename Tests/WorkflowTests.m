@@ -60,5 +60,38 @@ int main(void){@autoreleasepool{
     verify(@"我的验证码是示例，请给我做PPT",never,@"");
     verify(@"生成一份PPT",@{@"mode":@"light",@"worker":never[@"worker"]},@"presentations");
     assert(!Matches(@"我需要做一个图标",pool,@{@"rules":@{@"imagegen":@"mute"}},rules).count);
+    for(NSString *name in @[@"ui-ux-pro-max",@"make-interfaces-feel-better",@"skill-creator"])
+        pool[name]=@{@"kind":@"技能",@"status":@"已注册",@"title":name};
+    NSDictionary *light=@{@"mode":@"light"};
+    verify(@"我觉得现在的命令中心和 skill 智能提示的ui 还不够优秀，不够优雅",light,@"impeccable,ui-ux-pro-max");
+    verify(@"这个软件的外观看着真老气",light,@"impeccable,ui-ux-pro-max");
+    verify(@"这套界面的层级看着太挤，视觉上总有点别扭",light,@"impeccable,ui-ux-pro-max");
+    verify(@"不要做 PPT，先讨论需求",light,@"grill-me");
+    verify(@"先不用做",never,@"");
+    verify(@"给软件弄个小标志",light,@"imagegen");
+    verify(@"把这批数字按月加总，再整理几页给老板讲",light,@"spreadsheets,presentations");
+    verify(@"比如要做 PPT，现在帮我画图标",light,@"imagegen");
+    verify(@"PPT 已经做完了，这次要做图标",light,@"imagegen");
+    verify(@"API_KEY=example，先梳理需求",never,@"");
+    verify(@"$grill-me 想做一个系统",never,@"");
+    NSMutableString *middleText=[NSMutableString string];
+    for(int n=0;n<220;n++)[middleText appendFormat:n==103?@"请帮我设计一个图标。":@"这里是第%d条参考信息。",n];
+    verify(middleText,light,@"imagegen");
+    __block int calls=0;
+    NSDictionary *(^worker)(NSDictionary *)=^NSDictionary *(NSDictionary *request){
+        if(request[@"deep"]){calls++;return @{@"deep":@[@"imagegen",@"unknown"]};}
+        return @{};
+    };
+    verify(@"有件事情让我有点不太对劲",@{@"mode":@"smart",@"worker":worker,@"allow7B":@NO},@"");
+    assert(calls==0);
+    verify(@"有件事情让我有点不太对劲",@{@"mode":@"smart",@"worker":worker,@"allow7B":@YES},@"imagegen");
+    assert(calls==1);
+    verify(@"命令中心的 UI 不够优秀",@{@"mode":@"deep",@"worker":worker},@"impeccable,ui-ux-pro-max");
+    assert(calls==1);
+    assert([Instruction(@[@{@"id":@"namespace:grill-me"}],NO) isEqual:@"$grill-me "]);
+    pool[@"other:imagegen"]=pool[@"imagegen"];
+    verify(@"我要做一个图标",light,@"");
+    for(NSDictionary *r in AllowedSkills(pool,@{}))if([r[@"id"] isEqual:@"other:imagegen"])
+        assert([Instruction(@[r],NO) isEqual:@"$other:imagegen "]);
     printf("%lu workflow checks passed\n",(unsigned long)checks);
 }}
