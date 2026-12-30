@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-cargo build --release -p skiiil-ffi
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home/builder"
+cargo build --locked --release -p skiiil-ffi
 mkdir -p build
 stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
 app="$stage/skiiil.app"
@@ -20,6 +21,7 @@ clang -Wall -Werror -O2 -fobjc-arc -mmacosx-version-min=13.0 \
   -framework Security -framework SystemConfiguration \
   Sources/*.m target/release/libskiiil_ffi.a \
   -o "$app/Contents/MacOS/skiiil"
+strip -S -x "$app/Contents/MacOS/skiiil"
 codesign --sign "${SKILLWISP_SIGN_IDENTITY:--}" "$app"
 codesign --verify --strict --deep "$app"
 if [[ -e build/skiiil.app ]]; then mv build/skiiil.app "$stage/previous.app"; fi

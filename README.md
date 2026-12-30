@@ -1,8 +1,16 @@
 # skiiil
 
-skiiil（原 SkillWisp）是 Codex 桌面端的 macOS 菜单栏助手。当前版本 0.4.0。
+skiiil 是一款 macOS 菜单栏助手。你在智能体主对话框中输入想法时，它会根据该客户端可用的技能推荐下一步。点选后检查草稿，发送由你决定。
 
-在 macOS 上给 Codex 输入框加一条轻量的技能建议。写下想法，停顿约 0.6 秒后开始分析。浮条先展示最多三步，可以展开查看最多六步。点选后检查草稿，再由你决定是否发送。
+## 0.5.0 · macOS
+
+| 客户端 | 提示词 | 验证范围 |
+| --- | --- | --- |
+| Codex | `$skill` | 主输入框已验证，必要时手动选择补全项 |
+| Antigravity | `/skill` | 主输入框已验证，必要时手动选择补全项 |
+| Claude Desktop、WorkBuddy | `/skill` | 已提供适配器，仍需实机验证 |
+
+共享推荐引擎由 Rust 实现，macOS 界面使用 AppKit。主对话框中的选区可用于推荐，浮条可以拖动并按客户端记住位置。Windows 版本仍在规划中。
 
 ![输入管理后台想法时的建议浮条，包含需求访谈、原型验证和界面设计](docs/panel.png)
 
@@ -12,18 +20,18 @@ skiiil（原 SkillWisp）是 Codex 桌面端的 macOS 菜单栏助手。当前�
 
 ![原生技能库，示例数据](docs/library.png)
 
-[查看深色模式](docs/library-dark.png) · 图中的技能与收藏仅作演示。
+[查看深色模式](docs/library-dark.png) · 截图来自 0.4.0，技能与收藏仅作演示。
 
 | 场景 | 操作 |
 | --- | --- |
 | 输入想法 | 在 Codex 草稿中输入，停顿后点浮条中的技能。技能提示词会加入草稿开头，发送前可以继续编辑。 |
-| 已选中文字 | 选区稳定后点「推荐技能」。仅在确认输入框为空时才尝试带入选中文字，已有草稿时保留正文。 |
+| 已选中文字 | 在主对话输入框内选中文字，按选区内容推荐。 |
 | 主动搜索 | 在 Codex 按 ⌥ Space。优先识别选区，其次识别草稿。空输入显示收藏及最近使用。用 ↑ ↓ 选择，回车加入，Esc 关闭。 |
 | 从技能库选择 | 先点进 Codex 输入框，再从菜单栏打开「技能库」。点卡片在原窗口查看详情，点「＋ 使用」回填。右键可调整推荐偏好。 |
 | 多选和取消 | 按住 ⇧ 逐个点选技能，再点「加入草稿」或浮条的「加入 N 项」。保持草稿原样时，再次单独选择刚由助手加入的技能可以移除它。 |
 | 担心写错窗口 | 如果无法确认目标、草稿已变或从管理窗口返回时超过 5 分钟，助手会停止回填，部分场景可选择复制。看到「请核对草稿」时先检查文本。 |
 
-例如「我觉得现在的命令中心和 skill 智能提示的 UI 还不够优秀，不够优雅」会优先匹配 `$impeccable` 与 `$ui-ux-pro-max`。需要本机已安装相应技能。短名重名时请在搜索中按来源选择。插入的纯文本是否被解析成技能标签取决于 Codex 客户端。若未识别，请输入 `$` 从客户端列表中选取完整技能名。
+例如「我觉得现在的命令中心和 skill 智能提示的 UI 还不够优秀，不够优雅」会优先匹配 `$impeccable` 与 `$ui-ux-pro-max`。需要本机已安装相应技能。短名重名时请在搜索中按来源选择。短指令整段写入。补全菜单没有可确认的候选项时，会保留文字，请用鼠标点选。不要按回车试探，客户端可能会提交草稿。若未识别，请输入 `$` 从客户端列表中选取完整技能名。
 
 ## 连续推荐
 
@@ -31,19 +39,15 @@ skiiil（原 SkillWisp）是 Codex 桌面端的 macOS 菜单栏助手。当前�
 
 输入「先把这批数字按月加总，然后整理成几页拿给老板讲」，可以同时推荐表格分析和演示文稿。点步骤可以单独使用，点「采纳完整流程」会把有序的技能标识加入草稿。说「先讨论」时只开放需求讨论和计划预览。软件从不自动执行后面的步骤。
 
-采纳后，「继续」保留当前步骤，「下一步」跳过当前步骤。处于讨论阶段时须明确表示「需求已确认，下一步」。进度只在同一输入框的内存中保存，最长闲置 30 分钟。没有稳定的会话标识时，切换对话或编辑器重建可能丢失进度。菜单中可随时清除上下文。
-
-从「设置 → 隐私与权限」选择「为当前输入框选择项目」，可允许检查该目录根部的 AGENTS.md、README.md、DECISIONS.md 和常见项目清单。只读取不超过 64 KiB 的指定文本文件，跳过符号链接，保留技术和业务标签，不保存文件内容。选择后也会监听该项目的 .agents/skills 和 .codex/skills。项目专属技能仅在内存中展示为「待确认」，不会据此直接插入。
+技能池按客户端分开，工作流进度由客户端和窗口共同标识。切换同一窗口内的对话时，建议先清除旧上下文。可在设置中为当前输入框明确选择项目。
 
 ### 模式与灵敏度
 
 打开菜单栏「设置」，在「本机模型」选择识别模式。在「智能推荐」可设置输入停顿时间和显示数量。自动提示可独立设为安静、平衡或积极，默认平衡。推荐是预测，发送之前请检查顺序和技能可用性。
 
-- 轻量模式只做分句、规则和流程匹配。
-- 智能模式为默认模式。使用系统 NaturalLanguage 中文或英文句向量辅助匹配。本机已安装 Ollama、已加载技能描述与例句索引且有 Qwen3 向量模型时，优先向本机服务提交最多 12 个短句。系统语义资源也不可用时回退到规则。新安装默认允许按需使用本机 7B 复核。升级保留已有选择，之前使用智能模式且没有授权的用户遇到疑难任务时会收到一次提醒，不点击不会启用 7B。也可在设置中随时允许或关闭。
-- 深度模式要求额外确认。长句或难判断的输入还会提交部分草稿及技能短名给本机 Qwen 7B。仅接受候选项的序号。超时或服务不可用时保留基础推荐。
+轻量模式以本地词法匹配为主。智能和深度模式可使用本机模型进行语义匹配或候选复核，模型不可用时仍有基础推荐。应用会探测本地服务，包括 Ollama、LM Studio 和兼容接口（本机端口 11434、1234、8080、5272）。模型增强可能将输入片段、技能描述或候选名发送到本机模型服务。仅在信任这些服务及其日志策略时启用。模型权重需自行准备。
 
-可选增强需要独立安装 Ollama，按需准备以下本地模型。轻量模式和系统句向量无需下载这些模型。模型权重不随本仓库分发。
+可选增强需要独立安装 Ollama，按需准备以下本地模型。基础匹配无需模型。模型权重不随本仓库分发。
 
 ```sh
 ollama pull qwen3-embedding:0.6b
@@ -51,19 +55,19 @@ ollama pull qwen3-embedding:0.6b
 ollama pull qwen2.5vl:7b
 ```
 
-启动本机 Ollama 后重新打开 skiiil，等待首次例句索引完成。系统会调用本机 127.0.0.1 的 11434 端口。只在信任本机服务时使用增强模式。程序不主动启动 Ollama、不下载权重、不调用云端 Codex 会话。
+启动 Ollama 后重新打开 skiiil，在运行诊断中检查模型状态。
 
 ## 安装
 
-面向 macOS 13 及以上版本的 Codex 桌面端。需要 Xcode Command Line Tools、系统路径 `/usr/bin/python3`（3.9 及以上）和至少一项可匹配的技能。首次配置开发工具可运行 `xcode-select --install`。目前提供源码安装，使用本地临时签名，未提供公证安装包。
+支持 macOS 13 及以上。当前仅验证 Apple Silicon。源码构建需要 Xcode Command Line Tools、系统路径 `/usr/bin/python3`（3.9 或更高）、Rust 稳定工具链与 Cargo。首次构建需要下载 Cargo.lock 中的依赖。应用默认使用本机临时签名，未经 Apple 公证。
+
+下载本版本源码并解压，在包含 Cargo.toml 的目录运行以下命令。只想检查构建时运行 `bash build.sh`，无需替换已安装应用。
 
 ```sh
-git clone https://github.com/ZXI1986/SkillWisp.git
-cd SkillWisp
 bash Install.command
 ```
 
-安装器将程序放到 `~/Applications/skiiil.app` 并启动。安装器校验应用标识、版本与签名，支持从 0.2.0 或 0.3.0 升级。原应用和设置备份到 `~/.codex/command-assistant/rollback/skillwisp-*`，启动检查失败时尝试恢复。需要回退时，在源码目录执行 `python3 -I install.py --rollback "备份目录绝对路径"`。回退恢复此前应用和模型设置，保留当前收藏与工作流。签名校验只确认包完整性，使用前请确认来源。设置环境变量 `SKILLWISP_SIGN_IDENTITY` 可以指定自己的签名身份。源码目录可以移走，运行时所需资源都在应用内。
+安装器将程序放到 `~/Applications/skiiil.app` 并启动。安装器校验应用标识、版本与签名，兼容旧版 SkillWisp.app 路径。原应用和设置备份到 `~/.codex/command-assistant/rollback/skillwisp-*`，启动检查失败时尝试恢复。需要回退时，在源码目录执行 `python3 -I install.py --rollback "备份目录绝对路径"`。回退恢复此前应用和模型设置，保留当前收藏与工作流。签名校验只确认包完整性，使用前请确认来源。设置环境变量 `SKILLWISP_SIGN_IDENTITY` 可以指定自己的签名身份。源码目录可以移走，运行时所需资源都在应用内。
 
 1. 在「系统设置 → 隐私与安全性 → 辅助功能」允许 **skiiil**。如果它没有出现在列表中，点「＋」，按 ⇧⌘G 输入 `~/Applications/skiiil.app` 添加。
 2. 从菜单栏选择「技能库」，检查左下角的监听状态。升级后如果权限项仍显示开启，菜单却显示等待授权，请关闭该权限再打开。
@@ -71,7 +75,7 @@ bash Install.command
 
 ## 技能同步和设置
 
-默认监听 `~/.codex/skills`、`~/.agents/skills`、`~/.codex/plugins/cache` 和 `~/.codex/config.toml` 的变动。连续变更合并刷新。菜单栏和技能库显示监听状态，新增项在「最近新增」查看。同步异常时保留快照并尝试重试，必要时可点「刷新技能目录」。实际可用性取决于 Codex 注册情况。
+应用监听启用客户端的技能目录。Codex 的目录包括 `~/.codex/skills` 和 `~/.agents/skills`。菜单栏和技能库显示同步状态，必要时可手动刷新。实际技能可用性取决于客户端和当前会话。
 
 - 「技能同步」可暂停目录监听、立即刷新或开启新增技能通知。暂停推荐和暂停目录监听分别控制。
 - 「输入与快捷键」可修改 ⌥ Space、打开 Tab 采纳首项或保持管理窗口打开。Tab 默认关闭。
@@ -80,9 +84,7 @@ bash Install.command
 
 ## 数据与权限
 
-辅助功能是系统级权限，请先审阅代码再授权。应用只针对前台应用标识为 `com.openai.codex` 的编辑器处理文本变更，也可读取其中主动选中的文字。仅检测选区与鼠标点击事件，不记录全局按键，不扫描聊天历史。最近采纳最多保留 8 个技能标识，保存在本机应用偏好中。使用本地模式时，输入仅在本机处理。上述增强功能会向本机 Ollama 传入文本，skiiil 不将草稿写入日志或索引。第三方服务的日志由其自身配置决定。
-
-技能库通过 Codex 的本地技能清单查询已注册项。首次无法查询时读取 `~/.codex/skills` 和 `~/.agents/skills` 下的技能文件，标为「本地文件」，实际可用性请在 Codex 中确认。已有注册清单遇到临时故障会保留历史快照。
+辅助功能是系统级权限。应用检查已启用客户端的前台焦点和控件结构，只在识别出的主对话输入框中处理草稿变化及选区。它通过辅助功能和定向键盘事件向编辑器写入提示词。客户端更新可能改变控件结构。首次使用请先用无敏感信息的空白测试草稿，在发送前核对目标和正文。
 
 目录快照、工作流、收藏、按日汇总的技能事件和月报位于 `~/.codex/command-assistant/`，可与已有命令中心共用。浮条记录推荐和成功写入草稿的次数。采纳不代表技能执行成功，未记录也不代表没有使用。日常管理使用原生窗口。兼容旧版的 `start` 命令仍可启动本机网页服务。
 
@@ -94,11 +96,11 @@ bash Install.command
 
 ## 开发
 
-运行 `bash test.sh` 检查匹配逻辑、工作流、模型输出过滤、目录和偏好管理、统计与 Info.plist。已安装 Node.js 时也会检查前端脚本语法。在有文件事件访问权限的桌面会话中运行 `SKIIIL_TEST_EVENTS=1 bash test.sh` 额外验证目录监听。运行 `bash build.sh` 在 `build/` 下创建应用。构建和测试均无第三方包依赖。
+运行 `bash test.sh` 检查匹配逻辑、工作流、模型输出过滤、目录和偏好管理、统计与 Info.plist。已安装 Node.js 时也会检查前端脚本语法。在有文件事件访问权限的桌面会话中运行 `SKIIIL_TEST_EVENTS=1 bash test.sh` 额外验证目录监听。运行 `bash build.sh` 在 `build/` 下创建应用。另运行 `cargo test --workspace --locked` 检查 Rust 核心和 C 接口。模型发现测试使用本机回环端口。
 
 独立社区项目，与 OpenAI 无隶属关系。采用 [MIT 许可](LICENSE)。
 
 
 ## English quick start
 
-skiiil (formerly SkillWisp) suggests skills as you draft a prompt in Codex for macOS. Run `bash Install.command` from a trusted source checkout on macOS 13+ with Xcode Command Line Tools. The build uses a local ad hoc signature by default. Grant Accessibility access to `~/Applications/skiiil.app`. Focus the Codex composer and press Option–Space to search. Shift-click to select multiple skills. Review the inserted text and send it yourself. The interface is in Simplified Chinese. Optional local inference uses Ollama on loopback. No models or third-party skills are bundled.
+skiiil suggests skills in macOS desktop chat composers. Build from a trusted checkout with macOS 13+, Xcode Command Line Tools, Rust and Cargo. Run `bash Install.command`, grant Accessibility to `~/Applications/skiiil.app` and try Option–Space in a test draft. Review the draft before sending. The interface is in Simplified Chinese. No model weights or third-party skills are bundled.

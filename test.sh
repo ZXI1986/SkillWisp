@@ -16,3 +16,6 @@ python3 -B Center/scripts/test_sync.py
 clang -Wall -Werror -O2 -fobjc-arc -framework Cocoa -framework CoreServices Sources/Catalog.m Tests/CatalogTests.m -o build/catalog-tests
 # The live FSEvents check needs a desktop session with filesystem event access.
 if [[ "${SKIIIL_TEST_EVENTS:-0}" == 1 ]]; then build/catalog-tests; fi
+
+clang -Wall -Werror -O2 -fobjc-arc -framework Cocoa -framework ApplicationServices -framework NaturalLanguage Sources/Match.m Tests/SendSafety.m -o build/send-safety
+build/send-safety
