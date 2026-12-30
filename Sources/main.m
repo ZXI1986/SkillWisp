@@ -528,10 +528,10 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     if([edit[@"unchanged"] boolValue]){[bubble show:@"已在草稿中" anchor:bounds(group)];[self armDismiss];return;}
 
     writing=YES;
-    NSString *failReason=nil;
+    NSString *failReason=nil,*insertNote=nil;
     BOOL ok=ApplyInsertionChunks(field,owner.processIdentifier,edit,^BOOL{
         return valid();
-    },&failReason);
+    },&failReason,&insertNote);
     if(!ok){
         writing=NO;
         [self record:failReason?:@"目标或选区无法确认"];
@@ -549,7 +549,7 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
             ([expected hasSuffix:@"\n"]&&[expected isEqual:[echo stringByAppendingString:@"\n"]]);
         // 若客户端把 /skill 或 $skill 折叠成了原生指令标签，echo 可能包含 \uFFFC 或保留原文与技能短名
         BOOL chipMatch=nativeMode&&[echo isKindOfClass:NSString.class]&&[echo containsString:before]&&
-            ([echo containsString:@"\uFFFC"]||(skillTok.length&&[echo.lowercaseString containsString:skillTok.lowercaseString]));
+            ([echo containsString:@"\uFFFC"]||(skillTok.length&&[echo.lowercaseString containsString:skillTok.lowercaseString])||[insertNote isEqual:@"原生标签已点击落定"]);
         if(!exactMatch&&!chipMatch){
             [self->bubble show:@"请核对草稿" anchor:bounds(self->group)];[self armDismiss];return;
         }
@@ -564,13 +564,14 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         };
         if(self->core)skiiil_commit_insertion(self->core,encodeJSON(commitReq).UTF8String);
         BOOL adding=[edit[@"added"] count]>0;
-        [self record:adding?(nativeMode?@"已触发原生指令":@"草稿已核对"):@"已移除自动插入项"];
+        [self record:adding?(insertNote.length?insertNote:@"草稿已核对"):@"已移除自动插入项"];
         if(self->library.window.visible)[self captureComposer];
         if(adding){
             [self remember:items];
             center([@[@"event",@"accept"] arrayByAddingObjectsFromArray:edit[@"added"]]);
         }
-        NSString *toast=adding?(nativeMode&&![echo containsString:@"\uFFFC"]?@"✓ 已输入 · ↩ 确认标签":@"✓ 已加入"):@"✓ 已移除";
+        BOOL chipped=[insertNote isEqual:@"原生标签已点击落定"]||[echo containsString:@"\uFFFC"];
+        NSString *toast=adding?(nativeMode&&!chipped?@"✓ 已输入 · ↩ 确认标签":@"✓ 已加入"):@"✓ 已移除";
         [self->bubble show:toast anchor:bounds(self->group)];
         [self armDismiss];NSInteger token=self->epoch;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{

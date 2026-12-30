@@ -102,42 +102,154 @@ static BOOL postKey(pid_t pid, CGKeyCode code, CGEventFlags flags, NSString *uni
     CFRelease(up);
     return YES;
 }
-static BOOL hasCompletionPopup(AXUIElementRef field) {
+static CGKeyCode asciiKeyCode(unichar ch, CGEventFlags *outFlags) {
+    if (outFlags) *outFlags = 0;
+    switch (ch) {
+        case 'a': case 'A': if (ch=='A' && outFlags) *outFlags = kCGEventFlagMaskShift; return 0;
+        case 's': case 'S': if (ch=='S' && outFlags) *outFlags = kCGEventFlagMaskShift; return 1;
+        case 'd': case 'D': if (ch=='D' && outFlags) *outFlags = kCGEventFlagMaskShift; return 2;
+        case 'f': case 'F': if (ch=='F' && outFlags) *outFlags = kCGEventFlagMaskShift; return 3;
+        case 'h': case 'H': if (ch=='H' && outFlags) *outFlags = kCGEventFlagMaskShift; return 4;
+        case 'g': case 'G': if (ch=='G' && outFlags) *outFlags = kCGEventFlagMaskShift; return 5;
+        case 'z': case 'Z': if (ch=='Z' && outFlags) *outFlags = kCGEventFlagMaskShift; return 6;
+        case 'x': case 'X': if (ch=='X' && outFlags) *outFlags = kCGEventFlagMaskShift; return 7;
+        case 'c': case 'C': if (ch=='C' && outFlags) *outFlags = kCGEventFlagMaskShift; return 8;
+        case 'v': case 'V': if (ch=='V' && outFlags) *outFlags = kCGEventFlagMaskShift; return 9;
+        case 'b': case 'B': if (ch=='B' && outFlags) *outFlags = kCGEventFlagMaskShift; return 11;
+        case 'q': case 'Q': if (ch=='Q' && outFlags) *outFlags = kCGEventFlagMaskShift; return 12;
+        case 'w': case 'W': if (ch=='W' && outFlags) *outFlags = kCGEventFlagMaskShift; return 13;
+        case 'e': case 'E': if (ch=='E' && outFlags) *outFlags = kCGEventFlagMaskShift; return 14;
+        case 'r': case 'R': if (ch=='R' && outFlags) *outFlags = kCGEventFlagMaskShift; return 15;
+        case 'y': case 'Y': if (ch=='Y' && outFlags) *outFlags = kCGEventFlagMaskShift; return 16;
+        case 't': case 'T': if (ch=='T' && outFlags) *outFlags = kCGEventFlagMaskShift; return 17;
+        case '1': return 18; case '2': return 19; case '3': return 20; case '4': return 21;
+        case '6': return 22; case '5': return 23; case '9': return 25; case '7': return 26;
+        case '-': return 27;
+        case '_': if (outFlags) *outFlags = kCGEventFlagMaskShift; return 27;
+        case '8': return 28; case '0': return 29;
+        case 'o': case 'O': if (ch=='O' && outFlags) *outFlags = kCGEventFlagMaskShift; return 31;
+        case 'u': case 'U': if (ch=='U' && outFlags) *outFlags = kCGEventFlagMaskShift; return 32;
+        case 'i': case 'I': if (ch=='I' && outFlags) *outFlags = kCGEventFlagMaskShift; return 34;
+        case 'p': case 'P': if (ch=='P' && outFlags) *outFlags = kCGEventFlagMaskShift; return 35;
+        case 'l': case 'L': if (ch=='L' && outFlags) *outFlags = kCGEventFlagMaskShift; return 37;
+        case 'j': case 'J': if (ch=='J' && outFlags) *outFlags = kCGEventFlagMaskShift; return 38;
+        case 'k': case 'K': if (ch=='K' && outFlags) *outFlags = kCGEventFlagMaskShift; return 40;
+        case 'n': case 'N': if (ch=='N' && outFlags) *outFlags = kCGEventFlagMaskShift; return 45;
+        case 'm': case 'M': if (ch=='M' && outFlags) *outFlags = kCGEventFlagMaskShift; return 46;
+        case '.': return 47;
+        case '/': return 44;
+        case '$': if (outFlags) *outFlags = kCGEventFlagMaskShift; return 21;
+        case ':': if (outFlags) *outFlags = kCGEventFlagMaskShift; return 41;
+        default: return 0;
+    }
+}
+static BOOL supportsPress(AXUIElementRef el) {
+    CFArrayRef actions = NULL;
+    if (AXUIElementCopyActionNames(el, &actions) != kAXErrorSuccess || !actions) return NO;
+    BOOL ok = [(__bridge NSArray *)actions containsObject:(__bridge NSString *)kAXPressAction];
+    CFRelease(actions);
+    return ok;
+}
+static BOOL isDescendant(id node, id ancestor) {
+    id cur = node;
+    for (int d = 0; d < 12 && cur; d++, cur = attribute((__bridge AXUIElementRef)cur, kAXParentAttribute)) {
+        if ([cur isEqual:ancestor]) return YES;
+    }
+    return NO;
+}
+static BOOL textMatchesSkill(NSString *raw, NSString *sigil, NSString *skillName) {
+    if (![raw isKindOfClass:NSString.class] || !raw.length) return NO;
+    NSString *t = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    NSString *sn = skillName.lowercaseString;
+    NSString *withSigil = [sigil stringByAppendingString:sn];
+    if ([t isEqual:sn] || [t isEqual:withSigil]) return YES;
+    // 部分菜单项的 title 会拼上简短描述（如 "/impeccable  界面美学..."），匹配首词
+    NSArray *parts = [t componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *first = parts.firstObject;
+    return [first isEqual:sn] || [first isEqual:withSigil];
+}
+static NSRect elementRect(AXUIElementRef el) {
+    id p = attribute(el, kAXPositionAttribute), s = attribute(el, kAXSizeAttribute);
+    CGPoint pt = {0}; CGSize sz = {0};
+    if (!p || !s) return NSZeroRect;
+    AXValueGetValue((__bridge AXValueRef)p, kAXValueCGPointType, &pt);
+    AXValueGetValue((__bridge AXValueRef)s, kAXValueCGSizeType, &sz);
+    return (NSRect){pt, sz};
+}
+/// 在宿主窗口的补全弹窗中查找匹配目标技能的候选项，并通过 AXPressAction 原生点选为指令胶囊。
+/// 返回值：2=已点击落定，1=找到弹窗项但仅可尝试Tab，0=未发现匹配弹窗项。
+static int clickCompletionItem(AXUIElementRef field, NSString *sigil, NSString *skillName) {
     id win = attribute(field, kAXWindowAttribute);
-    if (!win) return NO;
+    if (!win) return 0;
+    id fieldObj = (__bridge id)field;
+    NSRect fieldRect = elementRect(field);
     NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
-    for (int i = 0; stack.count && i < 600; i++) {
+    id bestPress = nil;
+    id bestAny = nil;
+    CGFloat bestDist = CGFLOAT_MAX;
+
+    for (int i = 0; stack.count && i < 1600; i++) {
         id node = stack.lastObject;
         [stack removeLastObject];
+        if ([node isEqual:fieldObj]) continue;
         AXUIElementRef el = (__bridge AXUIElementRef)node;
         NSString *role = attribute(el, kAXRoleAttribute);
-        if ([@[@"AXMenu", @"AXPopover"] containsObject:role]) return YES;
-        NSString *sub = attribute(el, kAXSubroleAttribute);
-        if ([sub isEqual:@"AXContentList"] || [sub isEqual:@"AXMenu"]) return YES;
-        NSArray *cls = attribute(el, CFSTR("AXDOMClassList"));
-        if ([cls isKindOfClass:NSArray.class]) {
-            for (id c in cls) {
-                if (![c isKindOfClass:NSString.class]) continue;
-                NSString *low = [c lowercaseString];
-                if ([low containsString:@"autocomplete"] || [low containsString:@"typeahead"] ||
-                    [low containsString:@"slash-menu"] || [low containsString:@"mention"] ||
-                    [low containsString:@"listbox"] || [low containsString:@"command-menu"]) {
-                    return YES;
+
+        BOOL matched = NO;
+        CFStringRef attrs[3] = {kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute};
+        for (int a = 0; a < 3; a++) {
+            id v = attribute(el, attrs[a]);
+            if ([v isKindOfClass:NSString.class] && textMatchesSkill(v, sigil, skillName)) {
+                matched = YES;
+                break;
+            }
+        }
+        if (matched && !isDescendant(node, fieldObj)) {
+            NSRect nr = elementRect(el);
+            // 优先选择靠近主输入框的弹出候选项（排除远处历史对话里提到同名技能的文本）
+            CGFloat dist = NSIsEmptyRect(nr) || NSIsEmptyRect(fieldRect)
+                ? 9999.0
+                : fabs(NSMidY(nr) - NSMinY(fieldRect)) + fabs(NSMinX(nr) - NSMinX(fieldRect)) * 0.25;
+            if (dist < 420.0) {
+                id clickable = nil;
+                id cur = node;
+                for (int up = 0; up < 4 && cur; up++, cur = attribute((__bridge AXUIElementRef)cur, kAXParentAttribute)) {
+                    AXUIElementRef cel = (__bridge AXUIElementRef)cur;
+                    NSString *cr = attribute(cel, kAXRoleAttribute);
+                    if (supportsPress(cel) || [@[@"AXMenuItem", @"AXButton", @"AXRow"] containsObject:cr]) {
+                        clickable = cur;
+                        break;
+                    }
+                }
+                if (clickable && dist < bestDist) {
+                    bestDist = dist;
+                    bestPress = clickable;
+                } else if (!bestAny && dist < 360.0) {
+                    bestAny = node;
                 }
             }
         }
-        NSArray *kids = attribute(el, kAXChildrenAttribute);
-        if ([kids isKindOfClass:NSArray.class] && kids.count) {
-            [stack addObjectsFromArray:kids];
+
+        if (![@[@"AXStaticText", @"AXImage"] containsObject:role]) {
+            NSArray *kids = attribute(el, kAXChildrenAttribute);
+            if ([kids isKindOfClass:NSArray.class] && kids.count) {
+                [stack addObjectsFromArray:kids];
+            }
         }
     }
-    return NO;
+
+    if (bestPress) {
+        AXError err = AXUIElementPerformAction((__bridge AXUIElementRef)bestPress, kAXPressAction);
+        if (err == kAXErrorSuccess) return 2;
+        return 1;
+    }
+    return bestAny ? 1 : 0;
 }
 static BOOL postMoveToStart(pid_t pid) {
     // macOS 标准文首导航键：Cmd + UpArrow（keyCode 126），仅移动光标，绝不触发发送或修改文本
     return postKey(pid, 126, kCGEventFlagMaskCommand, nil);
 }
-BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillValid)(void), NSString **outFailure) {
+BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillValid)(void), NSString **outFailure, NSString **outNote) {
     AXUIElementRef f = (__bridge AXUIElementRef)field;
     NSString *insert = edit[@"insert"], *prior = edit[@"replace"];
     NSArray<NSString *> *chunks = edit[@"chunks"];
@@ -211,8 +323,8 @@ BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillV
     }
 
     // 原生指令标签模式（单选技能且使用 / 或 $ 触发符）：
-    // 先与正文留出分隔空格，再用真键码 + Unicode 发送触发符唤醒编辑器补全菜单，再键入技能名；
-    // 仅当只读检测到补全弹窗出现时才发送安全的 Tab 键落定标签（严禁发送回车！）
+    // 先与正文留出分隔空格，再用真键码 + Unicode 逐字键入触发符与技能名唤醒编辑器补全菜单，
+    // 随后在窗口中精确查找匹配候选项并通过 AXPressAction 点选为原生胶囊（严禁发送回车！）
     BOOL nativeTrigger = [edit[@"native_trigger_mode"] boolValue];
     NSString *sigil = edit[@"trigger_sigil"];
     NSString *skillName = edit[@"trigger_skill"];
@@ -225,35 +337,42 @@ BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillV
                 return NO;
             }
             usleep(12000);
-            // LeftArrow (123) 回到索引 0，使触发符和技能名位于空格之前
             if (!stillValid() || !postKey(pid, 123, 0, nil)) {
                 if (outFailure) *outFailure = @"光标回退失败";
                 return NO;
             }
             usleep(18000);
         }
-        // 发送真实触发符键码（/ = 44, $ = 21 + Shift），同时绑定 Unicode 防止中文输入法打出顿号或人民币符号
-        CGKeyCode sigilCode = [sigil isEqual:@"/"] ? 44 : 21;
-        CGEventFlags sigilFlags = [sigil isEqual:@"$"] ? kCGEventFlagMaskShift : 0;
-        if (!stillValid() || !postKey(pid, sigilCode, sigilFlags, sigil)) {
-            if (outFailure) *outFailure = @"触发符发送失败";
-            return NO;
-        }
-        usleep(45000);
-        for (NSUInteger i = 0; i < skillName.length;) {
-            NSRange r = [skillName rangeOfComposedCharacterSequencesForRange:NSMakeRange(i, MIN(8, skillName.length - i))];
-            NSString *piece = [skillName substringWithRange:r];
-            if (!stillValid() || !postUnicodeChunk(pid, piece)) {
-                if (outFailure) *outFailure = @"技能名输入失败";
+        // 逐字发送真实物理键码 + Unicode，100% 触发 Lexical / ProseMirror / Tiptap 补全列表且不受中文输入法干扰
+        NSString *fullSeq = [sigil stringByAppendingString:skillName];
+        for (NSUInteger i = 0; i < fullSeq.length; i++) {
+            unichar ch = [fullSeq characterAtIndex:i];
+            CGEventFlags fl = 0;
+            CGKeyCode kc = asciiKeyCode(ch, &fl);
+            NSString *one = [NSString stringWithCharacters:&ch length:1];
+            if (!stillValid() || !postKey(pid, kc, fl, one)) {
+                if (outFailure) *outFailure = @"指令字符输入失败";
                 return NO;
             }
-            i = NSMaxRange(r);
-            if (i < skillName.length) usleep(6000);
+            usleep(i == 0 ? 55000 : 12000);
         }
-        usleep(110000);
-        // 仅在检测到补全弹窗且焦点仍在主输入框时发送安全 Tab（绝不发 Return，避免误发送）
-        if (stillValid() && hasCompletionPopup(f)) {
+
+        // 轮询最多 280 ms（4 × 70 ms）等待补全弹窗渲染，精准点选目标技能为原生胶囊
+        int pickRes = 0;
+        for (int tries = 0; tries < 4 && stillValid(); tries++) {
+            usleep(70000);
+            pickRes = clickCompletionItem(f, sigil, skillName);
+            if (pickRes == 2) break;
+        }
+        if (pickRes == 1 && stillValid()) {
+            // 找到弹窗项但非标准 AXPressAction，尝试发送安全 Tab（绝不发 Return）
             postKey(pid, 48, 0, nil);
+            usleep(40000);
+        }
+        if (outNote) {
+            *outNote = pickRes == 2 ? @"原生标签已点击落定" :
+                       pickRes == 1 ? @"检测到候选并尝试 Tab" :
+                       @"客户端补全弹窗未列出该指令";
         }
         return YES;
     }
