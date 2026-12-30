@@ -1,5 +1,6 @@
 #import "Palette.h"
 #import "Match.h"
+#import <QuartzCore/QuartzCore.h>
 
 BOOL Hovering(NSWindow *w){
     return w.visible&&NSPointInRect(NSEvent.mouseLocation,w.frame);
@@ -37,12 +38,14 @@ static NSView *surface(NSPanel *p,CGFloat radius){
 static void appear(NSPanel *p,NSRect r){
     BOOL first=!p.visible;
     BOOL move=first&&!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion&&![NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"];
-    [p setFrame:move?NSOffsetRect(r,0,-4):r display:YES];
+    [p setFrame:move?NSOffsetRect(r,0,-8):r display:YES];
     if(first)p.alphaValue=0;
     [p orderFrontRegardless];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){
-        c.duration=move?.17:.08;
-        [p.animator setAlphaValue:1];if(move)[p.animator setFrame:r display:YES];
+        c.duration=move?.38:.14;
+        c.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.16 :1.0 :.22 :1.0];
+        [p.animator setAlphaValue:1];
+        [p.animator setFrame:r display:YES];
     } completionHandler:nil];
 }
 @interface DraggableBubbleButton : NSButton
@@ -153,8 +156,13 @@ static NSRect positionBubble(NSRect anchor,NSSize size){
 - (void)dismiss{
     if(!self.visible||self.ignoresMouseEvents)return;
     NSUInteger token=++generation;self.ignoresMouseEvents=YES;
+    BOOL reduce=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion||[NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"];
+    NSRect endFrame=reduce?self.frame:NSOffsetRect(self.frame,0,-5);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){
-        c.duration=.12;[self.animator setAlphaValue:0];
+        c.duration=reduce?.10:.22;
+        c.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.25 :.1 :.25 :1.0];
+        [self.animator setAlphaValue:0];
+        if(!reduce)[self.animator setFrame:endFrame display:YES];
     } completionHandler:^{if(self->generation==token)[self orderOut:nil];}];
 }
 @end

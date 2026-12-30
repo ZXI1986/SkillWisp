@@ -184,28 +184,52 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
             [body addSubview:num];
         }else [body addSubview:ic];
         [body addSubview:text(r[@"title"],NSMakeRect(x+36,y+22,cell-40,19),13,YES)];
-        [body addSubview:text(_expanded?Reason(r):[@"$" stringByAppendingString:ShortName(key)],NSMakeRect(x+36,y+5,cell-40,16),11,NO)];
+        NSString *sigil=([_source containsString:@"Antigravity"]||[_source containsString:@"Claude"]||[_source containsString:@"WorkBuddy"])?@"/":@"$";
+        [body addSubview:text(_expanded?Reason(r):[sigil stringByAppendingString:ShortName(key)],NSMakeRect(x+36,y+5,cell-40,16),11,NO)];
         [b setAccessibilityLabel:r[@"title"]];b.toolTip=Reason(r);
         if(_discussion&&i>0){b.enabled=NO;b.toolTip=@"当前只讨论需求，确认后再开始后续步骤";}
         [body addSubview:b positioned:NSWindowAbove relativeTo:nil];
     }
     BOOL reduce=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion||[NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"];
-    [self setFrame:first&&!reduce?NSOffsetRect(target,0,-6):target display:YES];
-    if(first)self.alphaValue=0;[self orderFrontRegardless];
+    [self setFrame:first&&!reduce?NSOffsetRect(target,0,-10):target display:YES];
+    if(first)self.alphaValue=0;
+    [self orderFrontRegardless];
+    if(first&&!reduce){
+        body.wantsLayer=YES;
+        CGFloat cx=width*0.5,cy=height*0.5;
+        CATransform3D startT=CATransform3DIdentity;
+        startT=CATransform3DTranslate(startT,cx,cy,0);
+        startT=CATransform3DScale(startT,0.972,0.972,1.0);
+        startT=CATransform3DTranslate(startT,-cx,-cy,0);
+        CASpringAnimation *spring=[CASpringAnimation animationWithKeyPath:@"transform"];
+        spring.fromValue=[NSValue valueWithCATransform3D:startT];
+        spring.toValue=[NSValue valueWithCATransform3D:CATransform3DIdentity];
+        spring.mass=1.0;
+        spring.stiffness=175.0;
+        spring.damping=24.0;
+        spring.initialVelocity=0.0;
+        spring.duration=spring.settlingDuration;
+        body.layer.transform=CATransform3DIdentity;
+        [body.layer addAnimation:spring forKey:@"dampedAppear"];
+    }
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){
-        c.duration=reduce?.1:.26;c.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.19 :.75 :.25 :1.0];
-        [self.animator setAlphaValue:1];[self.animator setFrame:target display:YES];
+        c.duration=reduce?.12:(first?.44:.34);
+        // 过阻尼长尾减速曲线：柔和起步 + 细腻空气阻尼刹停
+        c.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.16 :1.0 :.22 :1.0];
+        [self.animator setAlphaValue:1];
+        [self.animator setFrame:target display:YES];
     } completionHandler:nil];
 }
 - (void)dismiss:(BOOL)immediate {
     if(!showing && !immediate)return;
     showing=NO;NSUInteger token=++generation;self.ignoresMouseEvents=YES;
     if(immediate){[self orderOut:nil];self.alphaValue=0;return;}
+    BOOL reduce=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion||[NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){
-        c.duration=.17;c.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        c.duration=reduce?.10:.25;
+        c.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.25 :.1 :.25 :1.0];
         [self.animator setAlphaValue:0];
-        if(!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion&&![NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"])
-            [self.animator setFrame:NSOffsetRect(self->target,0,-4) display:YES];
+        if(!reduce)[self.animator setFrame:NSOffsetRect(self->target,0,-6) display:YES];
     } completionHandler:^{if(token==self->generation)[self orderOut:nil];}];
 }
 @end
