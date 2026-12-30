@@ -35,6 +35,13 @@ pub struct InsertionPlan {
     /// 安全分块写入列表：每块严格 ≤ 16 UTF-16 码元且不拆断 Emoji/代理对，
     /// 解决 Electron/ProseMirror 单次 Unicode 事件过长丢字及 >240 字符非空草稿失败问题。
     pub chunks: Vec<String>,
+    /// 单选且宿主使用 `/` 或 `$` 原生指令符时，启用“真键码触发符 + 补全标签”模式。
+    #[serde(default)]
+    pub native_trigger_mode: bool,
+    #[serde(default)]
+    pub trigger_sigil: String,
+    #[serde(default)]
+    pub trigger_skill: String,
 }
 
 /// 按宿主协议格式化技能调用前缀。
@@ -259,6 +266,9 @@ pub fn plan_insertion(
             hold: discussion,
             added,
             chunks: Vec::new(),
+            native_trigger_mode: false,
+            trigger_sigil: String::new(),
+            trigger_skill: String::new(),
         });
     }
 
@@ -268,6 +278,22 @@ pub fn plan_insertion(
     }
 
     let chunks = split_utf16_chunks(&insert, 16);
+    let (native_trigger_mode, trigger_sigil, trigger_skill) =
+        if next.len() == 1 && !discussion && excerpt.is_empty() && prior.is_empty() {
+            let step = &next[0];
+            let skill = if step.ambiguous {
+                step.id.clone()
+            } else {
+                short_name(&step.id).to_string()
+            };
+            match syntax {
+                InsertSyntax::DollarPrefix => (true, "$".to_string(), skill),
+                InsertSyntax::SlashPrefix => (true, "/".to_string(), skill),
+                _ => (false, String::new(), String::new()),
+            }
+        } else {
+            (false, String::new(), String::new())
+        };
 
     Some(InsertionPlan {
         unchanged: false,
@@ -279,5 +305,8 @@ pub fn plan_insertion(
         hold: discussion,
         added,
         chunks,
+        native_trigger_mode,
+        trigger_sigil,
+        trigger_skill,
     })
 }

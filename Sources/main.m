@@ -539,12 +539,18 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         return;
     }
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,240*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         self->writing=NO;
         if(!valid())return;
         NSString *echo=get(field,kAXValueAttribute),*expected=edit[@"echo"];
-        if(![echo isEqual:expected]&&![echo isEqual:[expected stringByAppendingString:@"\n"]]&&
-           !([expected hasSuffix:@"\n"]&&[expected isEqual:[echo stringByAppendingString:@"\n"]])){
+        BOOL nativeMode=[edit[@"native_trigger_mode"] boolValue];
+        NSString *skillTok=edit[@"trigger_skill"]?:@"";
+        BOOL exactMatch=[echo isEqual:expected]||[echo isEqual:[expected stringByAppendingString:@"\n"]]||
+            ([expected hasSuffix:@"\n"]&&[expected isEqual:[echo stringByAppendingString:@"\n"]]);
+        // 若客户端把 /skill 或 $skill 折叠成了原生指令标签，echo 可能包含 \uFFFC 或保留原文与技能短名
+        BOOL chipMatch=nativeMode&&[echo isKindOfClass:NSString.class]&&[echo containsString:before]&&
+            ([echo containsString:@"\uFFFC"]||(skillTok.length&&[echo.lowercaseString containsString:skillTok.lowercaseString]));
+        if(!exactMatch&&!chipMatch){
             [self->bubble show:@"请核对草稿" anchor:bounds(self->group)];[self armDismiss];return;
         }
         self->observedLength=[get(field,kAXNumberOfCharactersAttribute) integerValue];
@@ -558,15 +564,16 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         };
         if(self->core)skiiil_commit_insertion(self->core,encodeJSON(commitReq).UTF8String);
         BOOL adding=[edit[@"added"] count]>0;
-        [self record:adding?@"草稿已核对":@"已移除自动插入项"];
+        [self record:adding?(nativeMode?@"已触发原生指令":@"草稿已核对"):@"已移除自动插入项"];
         if(self->library.window.visible)[self captureComposer];
         if(adding){
             [self remember:items];
             center([@[@"event",@"accept"] arrayByAddingObjectsFromArray:edit[@"added"]]);
         }
-        [self->bubble show:adding?@"✓ 已加入":@"✓ 已移除" anchor:bounds(self->group)];
+        NSString *toast=adding?(nativeMode&&![echo containsString:@"\uFFFC"]?@"✓ 已输入 · ↩ 确认标签":@"✓ 已加入"):@"✓ 已移除";
+        [self->bubble show:toast anchor:bounds(self->group)];
         [self armDismiss];NSInteger token=self->epoch;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,850*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             if(token==self->epoch)[self hide:NO];
         });
     });

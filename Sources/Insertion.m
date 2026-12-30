@@ -80,22 +80,62 @@ static BOOL postUnicodeChunk(pid_t pid, NSString *chunk) {
     CFRelease(up);
     return YES;
 }
-static BOOL postMoveToStart(pid_t pid) {
-    // macOS 标准文首导航键：Cmd + UpArrow（keyCode 126），仅移动光标，绝不触发发送或修改文本
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 126, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 126, false);
+static BOOL postKey(pid_t pid, CGKeyCode code, CGEventFlags flags, NSString *unicode) {
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, code, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, code, false);
     if (!down || !up) {
         if (down) CFRelease(down);
         if (up) CFRelease(up);
         return NO;
     }
-    CGEventSetFlags(down, kCGEventFlagMaskCommand);
-    CGEventSetFlags(up, kCGEventFlagMaskCommand);
+    CGEventSetFlags(down, flags);
+    CGEventSetFlags(up, flags);
+    if (unicode.length && unicode.length <= 20) {
+        UniChar units[20];
+        [unicode getCharacters:units range:NSMakeRange(0, unicode.length)];
+        CGEventKeyboardSetUnicodeString(down, unicode.length, units);
+        CGEventKeyboardSetUnicodeString(up, unicode.length, units);
+    }
     CGEventPostToPid(pid, down);
     CGEventPostToPid(pid, up);
     CFRelease(down);
     CFRelease(up);
     return YES;
+}
+static BOOL hasCompletionPopup(AXUIElementRef field) {
+    id win = attribute(field, kAXWindowAttribute);
+    if (!win) return NO;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
+    for (int i = 0; stack.count && i < 600; i++) {
+        id node = stack.lastObject;
+        [stack removeLastObject];
+        AXUIElementRef el = (__bridge AXUIElementRef)node;
+        NSString *role = attribute(el, kAXRoleAttribute);
+        if ([@[@"AXMenu", @"AXPopover"] containsObject:role]) return YES;
+        NSString *sub = attribute(el, kAXSubroleAttribute);
+        if ([sub isEqual:@"AXContentList"] || [sub isEqual:@"AXMenu"]) return YES;
+        NSArray *cls = attribute(el, CFSTR("AXDOMClassList"));
+        if ([cls isKindOfClass:NSArray.class]) {
+            for (id c in cls) {
+                if (![c isKindOfClass:NSString.class]) continue;
+                NSString *low = [c lowercaseString];
+                if ([low containsString:@"autocomplete"] || [low containsString:@"typeahead"] ||
+                    [low containsString:@"slash-menu"] || [low containsString:@"mention"] ||
+                    [low containsString:@"listbox"] || [low containsString:@"command-menu"]) {
+                    return YES;
+                }
+            }
+        }
+        NSArray *kids = attribute(el, kAXChildrenAttribute);
+        if ([kids isKindOfClass:NSArray.class] && kids.count) {
+            [stack addObjectsFromArray:kids];
+        }
+    }
+    return NO;
+}
+static BOOL postMoveToStart(pid_t pid) {
+    // macOS 标准文首导航键：Cmd + UpArrow（keyCode 126），仅移动光标，绝不触发发送或修改文本
+    return postKey(pid, 126, kCGEventFlagMaskCommand, nil);
 }
 BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillValid)(void), NSString **outFailure) {
     AXUIElementRef f = (__bridge AXUIElementRef)field;
@@ -167,19 +207,57 @@ BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillV
             if (outFailure) *outFailure = @"无有效旧前缀可移除";
             return NO;
         }
-        CGEventRef down = CGEventCreateKeyboardEvent(NULL, 51, true);
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, 51, false);
-        BOOL ok = down && up;
-        if (ok) {
-            CGEventSetFlags(down, 0);
-            CGEventSetFlags(up, 0);
-            CGEventPostToPid(pid, down);
-            CGEventPostToPid(pid, up);
-        }
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
-        return ok;
+        return postKey(pid, 51, 0, nil);
     }
+
+    // 原生指令标签模式（单选技能且使用 / 或 $ 触发符）：
+    // 先与正文留出分隔空格，再用真键码 + Unicode 发送触发符唤醒编辑器补全菜单，再键入技能名；
+    // 仅当只读检测到补全弹窗出现时才发送安全的 Tab 键落定标签（严禁发送回车！）
+    BOOL nativeTrigger = [edit[@"native_trigger_mode"] boolValue];
+    NSString *sigil = edit[@"trigger_sigil"];
+    NSString *skillName = edit[@"trigger_skill"];
+    if (nativeTrigger && prior.length == 0 && sigil.length == 1 && skillName.length > 0) {
+        NSString *currentVal = attribute(f, kAXValueAttribute);
+        BOOL hasBody = [currentVal isKindOfClass:NSString.class] && currentVal.length > 0 && ![currentVal isEqual:@"\n"];
+        if (hasBody) {
+            if (!stillValid() || !postUnicodeChunk(pid, @" ")) {
+                if (outFailure) *outFailure = @"预留分隔空格失败";
+                return NO;
+            }
+            usleep(12000);
+            // LeftArrow (123) 回到索引 0，使触发符和技能名位于空格之前
+            if (!stillValid() || !postKey(pid, 123, 0, nil)) {
+                if (outFailure) *outFailure = @"光标回退失败";
+                return NO;
+            }
+            usleep(18000);
+        }
+        // 发送真实触发符键码（/ = 44, $ = 21 + Shift），同时绑定 Unicode 防止中文输入法打出顿号或人民币符号
+        CGKeyCode sigilCode = [sigil isEqual:@"/"] ? 44 : 21;
+        CGEventFlags sigilFlags = [sigil isEqual:@"$"] ? kCGEventFlagMaskShift : 0;
+        if (!stillValid() || !postKey(pid, sigilCode, sigilFlags, sigil)) {
+            if (outFailure) *outFailure = @"触发符发送失败";
+            return NO;
+        }
+        usleep(45000);
+        for (NSUInteger i = 0; i < skillName.length;) {
+            NSRange r = [skillName rangeOfComposedCharacterSequencesForRange:NSMakeRange(i, MIN(8, skillName.length - i))];
+            NSString *piece = [skillName substringWithRange:r];
+            if (!stillValid() || !postUnicodeChunk(pid, piece)) {
+                if (outFailure) *outFailure = @"技能名输入失败";
+                return NO;
+            }
+            i = NSMaxRange(r);
+            if (i < skillName.length) usleep(6000);
+        }
+        usleep(110000);
+        // 仅在检测到补全弹窗且焦点仍在主输入框时发送安全 Tab（绝不发 Return，避免误发送）
+        if (stillValid() && hasCompletionPopup(f)) {
+            postKey(pid, 48, 0, nil);
+        }
+        return YES;
+    }
+
     if (![chunks isKindOfClass:NSArray.class] || !chunks.count) {
         NSMutableArray *fallback = [NSMutableArray new];
         for (NSUInteger i = 0; i < insert.length;) {

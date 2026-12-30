@@ -525,7 +525,7 @@ fn multihost_concurrent_listening_isolation_and_in_composer_selection() {
             toggle: true,
         })
         .unwrap();
-    assert!(agy_plan.prefix.contains("「impeccable」"));
+    assert_eq!(agy_plan.prefix, "/impeccable 只讨论需求，不改代码。实施前先给计划，等我确认。 ");
     engine.commit_insertion(
         SessionKey::new("antigravity", "agy-win-1"),
         &agy_plan,

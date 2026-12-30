@@ -150,7 +150,7 @@ impl HostRegistry {
                 mac_bundle_ids: vec!["com.google.antigravity".into()],
                 win_process_names: vec!["Antigravity.exe".into()],
                 listen_scope: ListenScope::ComposerOnly,
-                syntax: InsertSyntax::AntigravityPrompt,
+                syntax: InsertSyntax::SlashPrefix,
                 composer: ComposerFingerprint {
                     mac_roles: vec!["AXTextArea".into()],
                     mac_dom_classes: vec![
