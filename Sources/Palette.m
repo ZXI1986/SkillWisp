@@ -55,15 +55,30 @@ static void appear(NSPanel *p,NSRect r){
 @implementation DraggableBubbleButton
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)mouseDown:(NSEvent *)event {
-    NSPoint start = [NSEvent mouseLocation];
-    NSEvent *next = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp];
-    if (next.type == NSEventTypeLeftMouseDragged) {
-        NSPoint cur = [NSEvent mouseLocation];
-        if (hypot(cur.x - start.x, cur.y - start.y) > 3.0) {
-            [self.window performWindowDragWithEvent:event];
-            if (_onDragged) _onDragged();
+    NSWindow *win = self.window;
+    if (!win) return;
+    NSPoint startMouse = NSEvent.mouseLocation;
+    NSPoint startOrigin = win.frame.origin;
+    __block BOOL moved = NO;
+    [win trackEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+                         timeout:NSEventDurationForever
+                            mode:NSEventTrackingRunLoopMode
+                         handler:^(NSEvent *e, BOOL *stop) {
+        if (!e || e.type == NSEventTypeLeftMouseUp) {
+            *stop = YES;
             return;
         }
+        NSPoint cur = NSEvent.mouseLocation;
+        CGFloat dx = cur.x - startMouse.x;
+        CGFloat dy = cur.y - startMouse.y;
+        if (moved || hypot(dx, dy) >= 3.0) {
+            moved = YES;
+            [win setFrameOrigin:NSMakePoint(round(startOrigin.x + dx), round(startOrigin.y + dy))];
+        }
+    }];
+    if (moved) {
+        if (_onDragged) _onDragged();
+        return;
     }
     if (self.target && self.action) {
         [NSApp sendAction:self.action to:self.target from:self];
@@ -85,7 +100,7 @@ static void appear(NSPanel *p,NSRect r){
 }
 - (instancetype)init{
     if((self=[super initWithContentRect:NSMakeRect(0,0,136,36) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO])){
-        self.movableByWindowBackground=YES;
+        self.movableByWindowBackground=NO;
         NSView *body=surface(self,18);
         button=[[DraggableBubbleButton alloc]initWithFrame:NSInsetRect(body.bounds,10,0)];
         button.title=@"";button.target=self;button.action=@selector(clicked:);

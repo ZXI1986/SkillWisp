@@ -18,18 +18,47 @@
 @interface DragBody : NSView
 @property(copy) void (^onResetPosition)(void);
 @property(copy) void (^onDragStart)(void);
-@property(copy) void (^onDragEnd)(void);
+@property(copy) void (^onDragEnd)(BOOL moved);
 @end
 @implementation DragBody
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    if (!hit) return nil;
+    // 仅放行可交互按钮（Tile），标题文本、图标与背景全部交由 DragBody 统一拖拽
+    for (NSView *cur = hit; cur && cur != self; cur = cur.superview) {
+        if ([cur isKindOfClass:Tile.class]) return hit;
+    }
+    return self;
+}
 - (void)mouseDown:(NSEvent *)event {
     if (event.clickCount == 2 && _onResetPosition) {
         _onResetPosition();
         return;
     }
+    NSWindow *win = self.window;
+    if (!win) return;
+    NSPoint startMouse = NSEvent.mouseLocation;
+    NSPoint startOrigin = win.frame.origin;
+    __block BOOL moved = NO;
     if (_onDragStart) _onDragStart();
-    [self.window performWindowDragWithEvent:event];
-    if (_onDragEnd) _onDragEnd();
+    [win trackEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+                         timeout:NSEventDurationForever
+                            mode:NSEventTrackingRunLoopMode
+                         handler:^(NSEvent *e, BOOL *stop) {
+        if (!e || e.type == NSEventTypeLeftMouseUp) {
+            *stop = YES;
+            return;
+        }
+        NSPoint cur = NSEvent.mouseLocation;
+        CGFloat dx = cur.x - startMouse.x;
+        CGFloat dy = cur.y - startMouse.y;
+        if (moved || hypot(dx, dy) >= 2.0) {
+            moved = YES;
+            [win setFrameOrigin:NSMakePoint(round(startOrigin.x + dx), round(startOrigin.y + dy))];
+        }
+    }];
+    if (_onDragEnd) _onDragEnd(moved);
 }
 - (void)rightMouseDown:(NSEvent *)event {
     NSMenu *m = [NSMenu new];
@@ -49,7 +78,7 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
 }
 @implementation SuggestionPanel {
     NSUInteger generation;
-    NSRect target, baseTarget, lastAnchor;
+    NSRect target, lastParent, lastAnchor;
     BOOL showing, dragging;
 }
 - (BOOL)canBecomeKeyWindow{return NO;}
@@ -58,16 +87,20 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
     if((self=[super initWithContentRect:NSMakeRect(0,0,500,78) styleMask:NSWindowStyleMaskNonactivatingPanel|NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO])){
         self.level=NSFloatingWindowLevel;self.opaque=NO;self.backgroundColor=NSColor.clearColor;
         self.hasShadow=YES;self.hidesOnDeactivate=NO;self.releasedWhenClosed=NO;
-        self.movableByWindowBackground=YES;
+        self.movableByWindowBackground=NO;
         self.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
         self.animationBehavior=NSWindowAnimationBehaviorNone;
         self.sharingType=NSWindowSharingNone;
     }
     return self;
 }
-- (NSRect)baseDesired:(NSRect)a size:(NSSize)size {
+- (NSRect)parentScreenRect:(NSRect)a {
     CGFloat top=NSMaxY(NSScreen.screens.firstObject.frame);
-    NSRect parent=NSMakeRect(a.origin.x,top-NSMaxY(a),a.size.width,a.size.height);
+    return NSMakeRect(a.origin.x,top-NSMaxY(a),a.size.width,a.size.height);
+}
+- (NSRect)baseDesired:(NSRect)a size:(NSSize)size {
+    NSRect parent=[self parentScreenRect:a];
+    lastParent=parent;
     NSScreen *screen=NSScreen.mainScreen;
     for(NSScreen *s in NSScreen.screens)if(NSPointInRect(NSMakePoint(NSMidX(parent),NSMidY(parent)),s.frame)){screen=s;break;}
     NSRect space=NSInsetRect(screen.visibleFrame,8,8);
@@ -76,35 +109,57 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
     if(y+size.height>NSMaxY(space))y=NSMinY(parent)-size.height-9;
     return NSMakeRect(round(x),round(MAX(y,NSMinY(space))),size.width,size.height);
 }
+- (NSString *)hostScopeKey {
+    if([_source hasPrefix:@"Antigravity"])return @"agy";
+    if([_source hasPrefix:@"Claude"])return @"claude";
+    if([_source hasPrefix:@"WorkBuddy"])return @"wb";
+    if([_source hasPrefix:@"Codex"])return @"codex";
+    return @"global";
+}
 - (NSRect)desired:(NSRect)a size:(NSSize)size {
     NSRect base=[self baseDesired:a size:size];
-    baseTarget=base;
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
-    if(![ud boolForKey:@"PanelHasCustomOffset"])return base;
-    CGFloat dx=[ud doubleForKey:@"PanelOffsetX"];
-    CGFloat dy=[ud doubleForKey:@"PanelOffsetY"];
-    NSPoint shifted=NSMakePoint(base.origin.x+dx, base.origin.y+dy);
+    NSString *hk=[self hostScopeKey];
+    NSString *flagKey=[@"PanelCustom_" stringByAppendingString:hk];
+    BOOL hasHost=[ud boolForKey:flagKey];
+    if(!hasHost&&![ud boolForKey:@"PanelCustom_global"])return base;
+    NSString *scope=hasHost?hk:@"global";
+    // 按浮条中心与输入框中心/顶边的相对偏移定位，各智能体可独立记忆拖放位置
+    CGFloat centerDX=[ud doubleForKey:[@"PanelCenterDX_" stringByAppendingString:scope]];
+    CGFloat bottomDY=[ud doubleForKey:[@"PanelBottomDY_" stringByAppendingString:scope]];
+    CGFloat desiredX=NSMidX(lastParent)+centerDX-size.width*0.5;
+    CGFloat desiredY=NSMaxY(lastParent)+bottomDY;
     NSScreen *screen=NSScreen.mainScreen;
-    for(NSScreen *s in NSScreen.screens)if(NSPointInRect(NSMakePoint(shifted.x+size.width/2,shifted.y+size.height/2),s.frame)){screen=s;break;}
+    for(NSScreen *s in NSScreen.screens)if(NSPointInRect(NSMakePoint(desiredX+size.width/2,desiredY+size.height/2),s.frame)){screen=s;break;}
     NSRect space=NSInsetRect(screen.visibleFrame,8,8);
-    CGFloat x=MAX(NSMinX(space),MIN(shifted.x,NSMaxX(space)-size.width));
-    CGFloat y=MAX(NSMinY(space),MIN(shifted.y,NSMaxY(space)-size.height));
+    CGFloat x=MAX(NSMinX(space),MIN(desiredX,NSMaxX(space)-size.width));
+    CGFloat y=MAX(NSMinY(space),MIN(desiredY,NSMaxY(space)-size.height));
     return NSMakeRect(round(x),round(y),size.width,size.height);
 }
 - (void)saveDraggedOffset {
-    CGFloat dx=self.frame.origin.x-baseTarget.origin.x;
-    CGFloat dy=self.frame.origin.y-baseTarget.origin.y;
+    if(NSIsEmptyRect(lastParent))return;
+    CGFloat centerDX=NSMidX(self.frame)-NSMidX(lastParent);
+    CGFloat bottomDY=NSMinY(self.frame)-NSMaxY(lastParent);
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
-    [ud setBool:YES forKey:@"PanelHasCustomOffset"];
-    [ud setDouble:dx forKey:@"PanelOffsetX"];
-    [ud setDouble:dy forKey:@"PanelOffsetY"];
+    for(NSString *scope in @[[self hostScopeKey],@"global"]){
+        [ud setBool:YES forKey:[@"PanelCustom_" stringByAppendingString:scope]];
+        [ud setDouble:centerDX forKey:[@"PanelCenterDX_" stringByAppendingString:scope]];
+        [ud setDouble:bottomDY forKey:[@"PanelBottomDY_" stringByAppendingString:scope]];
+    }
+    [ud synchronize];
     target=self.frame;
 }
 - (void)resetCustomOffset {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    for(NSString *scope in @[[self hostScopeKey],@"global",@"codex",@"agy",@"claude",@"wb"]){
+        [ud removeObjectForKey:[@"PanelCustom_" stringByAppendingString:scope]];
+        [ud removeObjectForKey:[@"PanelCenterDX_" stringByAppendingString:scope]];
+        [ud removeObjectForKey:[@"PanelBottomDY_" stringByAppendingString:scope]];
+    }
     [ud removeObjectForKey:@"PanelHasCustomOffset"];
     [ud removeObjectForKey:@"PanelOffsetX"];
     [ud removeObjectForKey:@"PanelOffsetY"];
+    [ud synchronize];
     if(showing&&!NSIsEmptyRect(lastAnchor)){
         target=[self desired:lastAnchor size:target.size];
         [self setFrame:target display:YES animate:YES];
@@ -134,7 +189,7 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
     body.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
     __weak SuggestionPanel *weakSelf=self;
     body.onDragStart=^{SuggestionPanel *s=weakSelf;if(s)s->dragging=YES;};
-    body.onDragEnd=^{SuggestionPanel *s=weakSelf;if(s){s->dragging=NO;[s saveDraggedOffset];}};
+    body.onDragEnd=^(BOOL moved){SuggestionPanel *s=weakSelf;if(s){s->dragging=NO;if(moved)[s saveDraggedOffset];}};
     body.onResetPosition=^{[weakSelf resetCustomOffset];};
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if(@available(macOS 26,*)){
