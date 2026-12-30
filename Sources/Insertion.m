@@ -176,19 +176,39 @@ static NSRect elementRect(AXUIElementRef el) {
     AXValueGetValue((__bridge AXValueRef)s, kAXValueCGSizeType, &sz);
     return (NSRect){pt, sz};
 }
-/// 在宿主窗口的补全弹窗中查找匹配目标技能的候选项，并通过 AXPressAction 原生点选为指令胶囊。
+static BOOL clickScreenPoint(NSRect axBox) {
+    if (NSIsEmptyRect(axBox) || axBox.size.width < 10 || axBox.size.height < 10) return NO;
+    CGPoint pt = CGPointMake(axBox.origin.x + MIN(48.0, axBox.size.width * 0.25),
+                             axBox.origin.y + axBox.size.height * 0.5);
+    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, pt, kCGMouseButtonLeft);
+    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, pt, kCGMouseButtonLeft);
+    if (!down || !up) {
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return NO;
+    }
+    CGEventPost(kCGHIDEventTap, down);
+    usleep(18000);
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(down);
+    CFRelease(up);
+    return YES;
+}
+/// 在宿主窗口的补全弹窗中查找匹配目标技能的候选项，并通过 AXPressAction / 精准点击落定为原生胶囊。
 /// 返回值：2=已点击落定，1=找到弹窗项但仅可尝试Tab，0=未发现匹配弹窗项。
-static int clickCompletionItem(AXUIElementRef field, NSString *sigil, NSString *skillName) {
+static int clickCompletionItem(AXUIElementRef field, pid_t pid, NSString *sigil, NSString *skillName, NSString *beforeTriggerValue) {
     id win = attribute(field, kAXWindowAttribute);
     if (!win) return 0;
     id fieldObj = (__bridge id)field;
     NSRect fieldRect = elementRect(field);
     NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
     id bestPress = nil;
+    NSRect bestPressRect = NSZeroRect;
     id bestAny = nil;
+    NSRect bestAnyRect = NSZeroRect;
     CGFloat bestDist = CGFLOAT_MAX;
 
-    for (int i = 0; stack.count && i < 1600; i++) {
+    for (int i = 0; stack.count && i < 1800; i++) {
         id node = stack.lastObject;
         [stack removeLastObject];
         if ([node isEqual:fieldObj]) continue;
@@ -206,26 +226,31 @@ static int clickCompletionItem(AXUIElementRef field, NSString *sigil, NSString *
         }
         if (matched && !isDescendant(node, fieldObj)) {
             NSRect nr = elementRect(el);
-            // 优先选择靠近主输入框的弹出候选项（排除远处历史对话里提到同名技能的文本）
+            // 优先选择紧邻主输入框的弹出候选项（排除远处历史对话里提到同名技能的文本）
             CGFloat dist = NSIsEmptyRect(nr) || NSIsEmptyRect(fieldRect)
                 ? 9999.0
                 : fabs(NSMidY(nr) - NSMinY(fieldRect)) + fabs(NSMinX(nr) - NSMinX(fieldRect)) * 0.25;
             if (dist < 420.0) {
                 id clickable = nil;
+                NSRect clickRect = nr;
                 id cur = node;
                 for (int up = 0; up < 4 && cur; up++, cur = attribute((__bridge AXUIElementRef)cur, kAXParentAttribute)) {
                     AXUIElementRef cel = (__bridge AXUIElementRef)cur;
                     NSString *cr = attribute(cel, kAXRoleAttribute);
                     if (supportsPress(cel) || [@[@"AXMenuItem", @"AXButton", @"AXRow"] containsObject:cr]) {
                         clickable = cur;
+                        NSRect crRect = elementRect(cel);
+                        if (!NSIsEmptyRect(crRect)) clickRect = crRect;
                         break;
                     }
                 }
                 if (clickable && dist < bestDist) {
                     bestDist = dist;
                     bestPress = clickable;
+                    bestPressRect = clickRect;
                 } else if (!bestAny && dist < 360.0) {
                     bestAny = node;
+                    bestAnyRect = nr;
                 }
             }
         }
@@ -238,18 +263,47 @@ static int clickCompletionItem(AXUIElementRef field, NSString *sigil, NSString *
         }
     }
 
+    NSString *rawToken = [sigil stringByAppendingString:skillName].lowercaseString;
+    BOOL (^isCollapsed)(void) = ^BOOL {
+        NSString *nowVal = attribute(field, kAXValueAttribute);
+        if (![nowVal isKindOfClass:NSString.class]) return NO;
+        if ([nowVal containsString:@"\uFFFC"]) return YES;
+        if (![nowVal.lowercaseString containsString:rawToken]) return YES;
+        return beforeTriggerValue && ![nowVal isEqual:beforeTriggerValue];
+    };
+
     if (bestPress) {
-        AXError err = AXUIElementPerformAction((__bridge AXUIElementRef)bestPress, kAXPressAction);
-        if (err == kAXErrorSuccess) return 2;
-        return 1;
+        if (AXUIElementPerformAction((__bridge AXUIElementRef)bestPress, kAXPressAction) == kAXErrorSuccess) {
+            usleep(65000);
+            if (isCollapsed()) return 2;
+        }
+        // 某些 React 补全菜单绑定 onMouseDown，若 AXPress 未折叠则直接点击该候选项精确矩形
+        if (clickScreenPoint(bestPressRect)) {
+            usleep(75000);
+            if (isCollapsed()) return 2;
+        }
+        // 最后尝试安全 Tab（绝不发 Return）
+        postKey(pid, 48, 0, nil);
+        usleep(55000);
+        return isCollapsed() ? 2 : 1;
     }
-    return bestAny ? 1 : 0;
+    if (bestAny) {
+        if (clickScreenPoint(bestAnyRect)) {
+            usleep(75000);
+            if (isCollapsed()) return 2;
+        }
+        postKey(pid, 48, 0, nil);
+        usleep(55000);
+        return isCollapsed() ? 2 : 1;
+    }
+    return 0;
 }
 static BOOL postMoveToStart(pid_t pid) {
     // macOS 标准文首导航键：Cmd + UpArrow（keyCode 126），仅移动光标，绝不触发发送或修改文本
     return postKey(pid, 126, kCGEventFlagMaskCommand, nil);
 }
-BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillValid)(void), NSString **outFailure, NSString **outNote) {
+BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillValid)(void), BOOL (^windowStillValid)(void), NSString **outFailure, NSString **outNote) {
+    BOOL (^winOk)(void) = windowStillValid ?: stillValid;
     AXUIElementRef f = (__bridge AXUIElementRef)field;
     NSString *insert = edit[@"insert"], *prior = edit[@"replace"];
     NSArray<NSString *> *chunks = edit[@"chunks"];
@@ -332,46 +386,43 @@ BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillV
         NSString *currentVal = attribute(f, kAXValueAttribute);
         BOOL hasBody = [currentVal isKindOfClass:NSString.class] && currentVal.length > 0 && ![currentVal isEqual:@"\n"];
         if (hasBody) {
-            if (!stillValid() || !postUnicodeChunk(pid, @" ")) {
+            if (!winOk() || !postUnicodeChunk(pid, @" ")) {
                 if (outFailure) *outFailure = @"预留分隔空格失败";
                 return NO;
             }
-            usleep(12000);
-            if (!stillValid() || !postKey(pid, 123, 0, nil)) {
+            usleep(15000);
+            if (!winOk() || !postKey(pid, 123, 0, nil)) {
                 if (outFailure) *outFailure = @"光标回退失败";
                 return NO;
             }
-            usleep(18000);
+            usleep(20000);
         }
-        // 逐字发送真实物理键码 + Unicode，100% 触发 Lexical / ProseMirror / Tiptap 补全列表且不受中文输入法干扰
+        // 逐字发送真实物理键码 + Unicode，100% 触发 Lexical / ProseMirror / Tiptap 补全列表且不受中文输入法干扰。
+        // 期间仅校验前台宿主与窗口未切换（允许同窗口弹出的补全菜单高亮项临时持有 AXFocusedUIElement）。
         NSString *fullSeq = [sigil stringByAppendingString:skillName];
         for (NSUInteger i = 0; i < fullSeq.length; i++) {
             unichar ch = [fullSeq characterAtIndex:i];
             CGEventFlags fl = 0;
             CGKeyCode kc = asciiKeyCode(ch, &fl);
             NSString *one = [NSString stringWithCharacters:&ch length:1];
-            if (!stillValid() || !postKey(pid, kc, fl, one)) {
-                if (outFailure) *outFailure = @"指令字符输入失败";
+            if (!winOk() || !postKey(pid, kc, fl, one)) {
+                if (outFailure) *outFailure = @"指令字符输入失败（窗口已切换）";
                 return NO;
             }
             usleep(i == 0 ? 55000 : 12000);
         }
 
-        // 轮询最多 280 ms（4 × 70 ms）等待补全弹窗渲染，精准点选目标技能为原生胶囊
+        // 轮询最多 320 ms（4 × 80 ms）等待补全弹窗渲染，精准点选目标技能为原生胶囊
+        NSString *typedVal = attribute(f, kAXValueAttribute);
         int pickRes = 0;
-        for (int tries = 0; tries < 4 && stillValid(); tries++) {
-            usleep(70000);
-            pickRes = clickCompletionItem(f, sigil, skillName);
+        for (int tries = 0; tries < 4 && winOk(); tries++) {
+            usleep(80000);
+            pickRes = clickCompletionItem(f, pid, sigil, skillName, typedVal);
             if (pickRes == 2) break;
-        }
-        if (pickRes == 1 && stillValid()) {
-            // 找到弹窗项但非标准 AXPressAction，尝试发送安全 Tab（绝不发 Return）
-            postKey(pid, 48, 0, nil);
-            usleep(40000);
         }
         if (outNote) {
             *outNote = pickRes == 2 ? @"原生标签已点击落定" :
-                       pickRes == 1 ? @"检测到候选并尝试 Tab" :
+                       pickRes == 1 ? @"检测到候选但编辑器未折叠" :
                        @"客户端补全弹窗未列出该指令";
         }
         return YES;

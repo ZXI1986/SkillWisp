@@ -501,6 +501,10 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     BOOL (^valid)(void)=^BOOL{
         return trusted()&&[self focused]&&[field isEqual:self->editor]&&windowMark(window)==mark;
     };
+    BOOL (^winValid)(void)=^BOOL{
+        return trusted()&&!self->paused&&self->owner&&self->owner.active&&!self->owner.terminated&&
+            [window isEqual:get(self->application,kAXFocusedWindowAttribute)]&&windowMark(window)==mark;
+    };
     if(!valid()||![before isEqual:get(field,kAXValueAttribute)])return;
     hold=hold||[before rangeOfString:@"先讨论|只讨论|先探讨|不改代码|先别做" options:NSRegularExpressionSearch].location!=NSNotFound;
 
@@ -531,6 +535,8 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     NSString *failReason=nil,*insertNote=nil;
     BOOL ok=ApplyInsertionChunks(field,owner.processIdentifier,edit,^BOOL{
         return valid();
+    },^BOOL{
+        return winValid();
     },&failReason,&insertNote);
     if(!ok){
         writing=NO;
@@ -541,7 +547,7 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,240*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         self->writing=NO;
-        if(!valid())return;
+        if(!winValid())return;
         NSString *echo=get(field,kAXValueAttribute),*expected=edit[@"echo"];
         BOOL nativeMode=[edit[@"native_trigger_mode"] boolValue];
         NSString *skillTok=edit[@"trigger_skill"]?:@"";
