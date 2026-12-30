@@ -1,14 +1,16 @@
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <ServiceManagement/ServiceManagement.h>
+#import <UserNotifications/UserNotifications.h>
 #import "Panel.h"
 #import "Palette.h"
 #import "Insertion.h"
 #import "Catalog.h"
 #import "Library.h"
-#import <ServiceManagement/ServiceManagement.h>
-#import <UserNotifications/UserNotifications.h>
 #import "Match.h"
+#import "HostAdapters.h"
+#import "skiiil_core.h"
 
 typedef AXUIElementRef AX;
 static AX ax(id value){return (__bridge AX)value;}
@@ -31,8 +33,16 @@ static NSString *store(NSString *name){
     return [[@"~/.codex/command-assistant" stringByExpandingTildeInPath] stringByAppendingPathComponent:name];
 }
 static BOOL trusted(void){return AXIsProcessTrusted();}
-static BOOL target(NSRunningApplication *a){
-    return [a.bundleIdentifier isEqual:@"com.openai.codex"] && a.active;
+static id takeFFIJSON(char *raw){
+    if(!raw)return nil;
+    NSData *data=[NSData dataWithBytes:raw length:strlen(raw)];
+    skiiil_string_free(raw);
+    return [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+}
+static NSString *encodeJSON(id obj){
+    if(!obj)return @"{}";
+    NSData *data=[NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    return data?[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]:@"{}";
 }
 static void center(NSArray *args){
     NSTask *task=[NSTask new];
@@ -59,47 +69,23 @@ static NSDictionary *commandResult(NSArray *args){
     id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     return [object isKindOfClass:NSDictionary.class]?object:nil;
 }
-static NSString *mode(void) {
-    NSString *m=ReadJSON(store(@"recommendation.json"))[@"mode"];
-    return [@[@"light",@"deep"] containsObject:m]?m:@"smart";
-}
-// The worker has a fixed executable, isolated Python imports and no draft in argv.
-static NSDictionary *localModel(NSDictionary *request,NSOperation *op){
-    if(op.cancelled)return @{};
-    NSTask *task=[NSTask new];
-    NSPipe *input=[NSPipe pipe],*output=[NSPipe pipe];
-    task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
-    task.arguments=@[@"-I",resource(@"Center/scripts/deep.py")];
-    task.standardInput=input;task.standardOutput=output;
-    task.standardError=NSFileHandle.fileHandleWithNullDevice;
-    if(![task launchAndReturnError:nil])return @{};
-    NSData *data=[NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
-    [input.fileHandleForWriting writeData:data error:nil];
-    [input.fileHandleForWriting closeFile];
-    NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+(request[@"warm"]?65:request[@"deep"]?5:1.4);
-    while(task.running){
-        if(op.cancelled||NSProcessInfo.processInfo.systemUptime>until){[task terminate];return @{};}
-        [NSThread sleepForTimeInterval:.02];
-    }
-    NSData *result=output.fileHandleForReading.readDataToEndOfFile;
-    id value=[NSJSONSerialization JSONObjectWithData:result options:0 error:nil];
-    return [value isKindOfClass:NSDictionary.class]?value:@{};
-}
 static NSUInteger windowMark(id window) {
     return [[get(window,kAXTitleAttribute) description] hash]^[[get(window,kAXDocumentAttribute) description] hash];
 }
-
+static NSString *windowKeyFor(id window, id editor) {
+    return [NSString stringWithFormat:@"%lu-%lu", (unsigned long)windowMark(window), (unsigned long)[editor hash]];
+}
 
 @interface App : NSObject<NSApplicationDelegate,NSMenuDelegate>
 - (void)changed:(AX)element;
 - (void)pick:(NSInteger)i;
-- (void)selectionChanged;
+- (void)composerSelectionChanged:(AX)element;
 - (void)invoke;
-
 @end
-static void changed(AXObserverRef o,AX item,CFStringRef name,void *data){
+
+static void axCallback(AXObserverRef o,AX item,CFStringRef name,void *data){
     App *app=(__bridge App *)data;
-    if(CFEqual(name,kAXSelectedTextChangedNotification))[app selectionChanged];
+    if(CFEqual(name,kAXSelectedTextChangedNotification))[app composerSelectionChanged:item];
     else [app changed:item];
 }
 static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
@@ -107,149 +93,144 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     if(GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(key),NULL,&key)!=noErr||key.signature!='SWis')return eventNotHandledErr;
     if(key.id==3)[(__bridge App *)ptr invoke];else [(__bridge App *)ptr pick:key.id==1?0:-1];return noErr;
 }
+
 @implementation App {
+    SkiiilHandle *core;
     NSStatusItem *status;
     SkillLibrary *library;
     NSDictionary *libraryTarget;
     NSOperationQueue *backend;
     NSInteger snapshotGeneration;
     BOOL lastConflict;
-    NSString *lastReason,*lastTrigger,*lastLatency,*modelStatus;
+    NSString *lastReason,*lastTrigger,*lastLatency,*modelStatus,*composerDiag;
+    NSDictionary *hostCounts;
     NSMutableArray *diagnosticLog;
-    NSSet *knownIDs;
 
     Catalog *catalog;
     NSDictionary *localRows;
-    NSOperationQueue *warmer;
     NSUInteger knownCount;
-
 
     SuggestionPanel *panel;
     NSRunningApplication *owner;
+    NSDictionary *activeHost;
     id application,editor,group;
     AXObserverRef observer;
-    NSTimer *wait;
+    NSTimer *wait,*selectionTimer;
     NSOperationQueue *queue;
-    NSDictionary *aliases,*examples,*project;
-    id scope;
-    NSArray *memory;
-    BOOL priorHold;
-    NSUInteger scopeMark,insertedLength,insertedHash;
-    NSTimeInterval scopeTime;
     NSArray *choices,*lastIDs;
-    NSString *draft;
-    BOOL paused,keys,needsPermission;
-    EventHotKeyRef tab,esc;
+    NSString *draft,*activeSelection;
+    BOOL paused,keys,needsPermission,writing;
+    EventHotKeyRef tab,esc,shortcut;
     EventHandlerRef handler;
     NSInteger epoch,observedLength;
     Palette *palette;
     Capsule *bubble;
-    EventHotKeyRef shortcut;
     NSString *keyName;
     NSDictionary *configuration;
-    NSTimer *selectionTimer;
     NSTimeInterval activity,nextCheck;
-    BOOL selected,conflict,asking;
-    NSUInteger selectionMark;
+    BOOL conflict;
     id originWindow,originField;
     NSUInteger originMark;
-    NSString *original;
-    NSDictionary *originHit,*managed;
-    id managedField;
-    NSUInteger managedMark;
-    BOOL writing;
+    NSString *original,*originHostId,*originWindowKey;
     NSMutableArray *panelBatch;
-    id mouseMonitor;
+}
 
+- (NSDictionary *)resolveHostForApp:(NSRunningApplication *)app {
+    if(!core||!app||!app.active||!app.bundleIdentifier.length)return nil;
+    id res=takeFFIJSON(skiiil_resolve_mac_bundle(core,app.bundleIdentifier.UTF8String));
+    return [res isKindOfClass:NSDictionary.class]?res:nil;
+}
+- (BOOL)isTargetActive:(NSRunningApplication *)app {
+    return app && app.active && !app.terminated && [self resolveHostForApp:app]!=nil;
+}
+- (NSString *)currentHostId {
+    return activeHost[@"id"]?:@"codex";
+}
+- (NSString *)currentHostName {
+    return activeHost[@"display_name"]?:@"智能体";
 }
 - (void)unhook {
     if(tab){UnregisterEventHotKey(tab);tab=NULL;}
     if(esc){UnregisterEventHotKey(esc);esc=NULL;}
 }
 - (void)hide:(BOOL)immediate {
-    [queue cancelAllOperations];[self unhook];[wait invalidate];wait=nil;draft=nil;choices=nil;epoch++;
-    panelBatch=nil;panel.batch=@[];[panel dismiss:immediate];[bubble dismiss];selected=NO;asking=NO;
-    if(palette.visible)[palette finish];
+    [queue cancelAllOperations];[self unhook];[wait invalidate];wait=nil;
     [selectionTimer invalidate];selectionTimer=nil;
-
+    draft=nil;activeSelection=nil;choices=nil;epoch++;
+    panelBatch=nil;panel.batch=@[];[panel dismiss:immediate];[bubble dismiss];
+    if(palette.visible)[palette finish];
 }
 - (void)detach {
     if(shortcut){UnregisterEventHotKey(shortcut);shortcut=NULL;}
     keyName=nil;conflict=NO;
-
     if(observer){
-        if(editor)AXObserverRemoveNotification(observer,ax(editor),kAXValueChangedNotification);
+        if(editor){
+            AXObserverRemoveNotification(observer,ax(editor),kAXValueChangedNotification);
+            AXObserverRemoveNotification(observer,ax(editor),kAXSelectedTextChangedNotification);
+        }
         CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(observer),kCFRunLoopCommonModes);
         CFRelease(observer);observer=NULL;
     }
-    managed=nil;managedField=nil;[self hide:YES];editor=nil;group=nil;lastIDs=nil;
+    [self hide:YES];
+    editor=nil;group=nil;lastIDs=nil;
 }
-- (BOOL)focused{
-    return !paused && editor && target(owner) && [get(application,kAXFocusedUIElementAttribute) isEqual:editor] &&
-        [get(editor,kAXWindowAttribute) isEqual:get(application,kAXFocusedWindowAttribute)] &&
-        [get(editor,kAXParentAttribute) isEqual:group] && [get(editor,kAXFocusedAttribute) boolValue];
-}
-- (BOOL)isComposer:(id)f {
-    if(![get(f,kAXRoleAttribute) isEqual:@"AXTextArea"]||[get(f,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])return NO;
-    if(![get(f,CFSTR("AXDOMClassList")) containsObject:@"ProseMirror"])return NO;
-    id par=get(f,kAXParentAttribute);
-    NSRect rect=bounds(par),edit=bounds(f);
-    if(edit.size.width<220 || rect.size.width<264 || rect.size.height<=edit.size.height)return NO;
-    NSInteger buttons=0;
-    for(id child in get(par,kAXChildrenAttribute)){
-        if([@[@"AXButton",@"AXPopUpButton"] containsObject:get(child,kAXRoleAttribute)])buttons++;
-    }
-    return buttons>=2;
+- (BOOL)focused {
+    if(paused||!editor||!owner||!owner.active||owner.terminated||!activeHost)return NO;
+    id f=get(application,kAXFocusedUIElementAttribute);
+    if(![f isEqual:editor])return NO;
+    id win=get(editor,kAXWindowAttribute),fwin=get(application,kAXFocusedWindowAttribute);
+    if(win&&fwin&&![win isEqual:fwin])return NO;
+    return [get(editor,kAXFocusedAttribute) boolValue];
 }
 - (void)tick {
     NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
     if(libraryTarget&&(NSProcessInfo.processInfo.systemUptime-[libraryTarget[@"time"] doubleValue]>300||
-        (!target(front)&&![front.bundleIdentifier isEqual:NSBundle.mainBundle.bundleIdentifier])))libraryTarget=nil;
-    if(scope&&NSProcessInfo.processInfo.systemUptime-scopeTime>1800)[self clearContext:nil];
+        (![self isTargetActive:front]&&![front.bundleIdentifier isEqual:NSBundle.mainBundle.bundleIdentifier])))libraryTarget=nil;
     BOOL denied=!trusted();
     if(denied!=needsPermission){
         needsPermission=denied;
-        NSString *label=denied?@"skiiil · 请开启辅助功能":@"skiiil · 技能建议";
+        NSString *label=denied?@"skiiil · 请开启辅助功能":@"skiiil · 多宿主技能建议";
         status.button.toolTip=label;
-        status.button.image=denied?[NSImage imageWithSystemSymbolName:denied?@"lock.trianglebadge.exclamation":@"sparkles.rectangle.stack" accessibilityDescription:label]?:[NSImage imageWithSystemSymbolName:denied?@"lock":@"sparkles" accessibilityDescription:label]:MenuMark();
+        status.button.image=denied?[NSImage imageWithSystemSymbolName:@"lock.trianglebadge.exclamation" accessibilityDescription:label]?:[NSImage imageWithSystemSymbolName:@"lock" accessibilityDescription:label]:MenuMark();
     }
-    if(paused || !target(front) || denied){
-        if(denied){libraryTarget=nil;[self clearContext:nil];}
-        if(editor||application){[self detach];owner=nil;application=nil;}return;
+    NSDictionary *matchedHost=denied||paused?nil:[self resolveHostForApp:front];
+    if(!matchedHost){
+        if(denied){libraryTarget=nil;composerDiag=nil;}
+        if(editor||application){[self detach];owner=nil;application=nil;activeHost=nil;}
+        return;
     }
-    if(!owner || owner.processIdentifier!=front.processIdentifier || owner.terminated){
-        [self detach];owner=front;
+    // 切换到另一个已启用的白名单智能体进程：无缝切换监听，不清空其他宿主的 Rust Core 独立会话！
+    if(!owner||owner.processIdentifier!=front.processIdentifier||owner.terminated||![activeHost[@"id"] isEqual:matchedHost[@"id"]]){
+        [self detach];
+        owner=front;
+        activeHost=matchedHost;
         application=CFBridgingRelease(AXUIElementCreateApplication(front.processIdentifier));
-        AXUIElementSetMessagingTimeout(ax(application),.15);
+        AXUIElementSetMessagingTimeout(ax(application),.20);
+        HostEnableAccessibility(ax(application));
     }
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
     if(now>=nextCheck){
-        nextCheck=now+.5;
+        nextCheck=now+.6;
         NSDictionary *cfg=ReadJSON(store(@"recommendation.json"));
         if(![configuration isEqual:cfg]){
             [self hide:YES];configuration=cfg;[self applyAppearance];
+            if(core)skiiil_reload_config(core);
         }
     }
-    [self bindShortcut];
     if(palette.visible){
         if(![originWindow isEqual:get(application,kAXFocusedWindowAttribute)]||originMark!=windowMark(originWindow))[palette finish];
         return;
     }
     if(Hovering(panel)||Hovering(bubble))activity=now;
     if((choices||bubble.visible)&&now-activity>10)[self hide:NO];
+
     id f=get(application,kAXFocusedUIElementAttribute);
     if(editor&&[editor isEqual:f]){
-        // AXValueChanged can arrive before the new count is readable, or be coalesced.
-        // Track size only while focused. Read the actual value only after the pause.
+        [self bindShortcut];
         NSNumber *count=get(editor,kAXNumberOfCharactersAttribute);
         if(count&&count.integerValue!=observedLength){
             observedLength=count.integerValue;
-            if(!wait.valid&&!selected)[self changed:ax(editor)];
-        }
-        if(scope&&scopeMark!=windowMark(get(editor,kAXWindowAttribute))){
-            BOOL pending=wait.valid;
-            [self hide:YES];[self clearContext:nil];lastIDs=nil;
-            if(pending)[self changed:ax(editor)];
+            if(!wait.valid)[self changed:ax(editor)];
         }
         if(choices){
             NSRect r=bounds(group);
@@ -257,233 +238,237 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         }
         return;
     }
-    if(editor){[self detach];[self bindShortcut];}
-    if(!observer&&AXObserverCreate(front.processIdentifier,changed,&observer)==kAXErrorSuccess){
-        AXObserverAddNotification(observer,ax(application),kAXSelectedTextChangedNotification,(__bridge void*)self);
+
+    // 焦点离开主对话输入框：立刻解绑快捷键与 AXObserver（严守“非主输入框零监听”红线）
+    if(editor){[self detach];}
+    id matchedContainer=nil;
+    NSString *diag=nil;
+    if(!HostMatchComposer(f,activeHost,&matchedContainer,&diag)){
+        return;
+    }
+    editor=f;
+    group=matchedContainer;
+    composerDiag=diag;
+    observedLength=[get(editor,kAXNumberOfCharactersAttribute) integerValue];
+    if(AXObserverCreate(front.processIdentifier,axCallback,&observer)==kAXErrorSuccess){
+        // 仅对已验证的主对话输入框控件本身挂载文本变更与输入框内划词通知
+        AXObserverAddNotification(observer,ax(editor),kAXValueChangedNotification,(__bridge void*)self);
+        AXObserverAddNotification(observer,ax(editor),kAXSelectedTextChangedNotification,(__bridge void*)self);
         CFRunLoopAddSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(observer),kCFRunLoopCommonModes);
     }
-    if(![self isComposer:f])return;
-    editor=f;group=get(f,kAXParentAttribute);
-    observedLength=[get(editor,kAXNumberOfCharactersAttribute) integerValue];
-    if(observer){
-        AXObserverAddNotification(observer,ax(f),kAXValueChangedNotification,(__bridge void*)self);
-        AXObserverAddNotification(observer,ax(f),kAXSelectedTextChangedNotification,(__bridge void*)self);
-    }
+    [self bindShortcut];
 }
 - (void)changed:(AX)element {
     if(![(__bridge id)element isEqual:editor]||paused||writing)return;
-    if(managed&&![get(editor,kAXValueAttribute) isEqual:managed[@"echo"]]){managed=nil;managedField=nil;}
     [self hide:NO];
-    if(!target(owner))return;
-    // Avoid discarding the first edit when the event precedes the AX value update.
+    if(!owner||!owner.active)return;
     NSNumber *count=get(editor,kAXNumberOfCharactersAttribute);
     if(count)observedLength=count.integerValue;
-    wait=[NSTimer scheduledTimerWithTimeInterval:MAX(.4,MIN(1.2,([configuration[@"delay"] doubleValue]?:600)/1000)) repeats:NO block:^(NSTimer *t){[self suggest];}];
+    wait=[NSTimer scheduledTimerWithTimeInterval:MAX(.4,MIN(1.2,([configuration[@"delay"] doubleValue]?:600)/1000)) repeats:NO block:^(NSTimer *t){[self suggestDraft];}];
 }
-- (void)clearContext:(id)sender {
-    if(catalog.project){
-        catalog.project=nil;localRows=nil;
-        if(!catalog.paused)[catalog start];
-    }
-    managed=nil;managedField=nil;insertedLength=0;insertedHash=0;memory=nil;scope=nil;project=nil;scopeMark=0;priorHold=NO;
-    if(sender){[self hide:YES];lastIDs=nil;}
+- (void)composerSelectionChanged:(AX)element {
+    // 严格校验：仅允许来自当前已连接的主对话输入框控件内部的选区变动
+    if(![(__bridge id)element isEqual:editor]||paused||writing||palette.visible||![self focused])return;
+    [selectionTimer invalidate];
+    selectionTimer=[NSTimer scheduledTimerWithTimeInterval:.22 repeats:NO block:^(NSTimer *t){
+        if(self->paused||self->writing||self->palette.visible||![self focused])return;
+        CFRange r={0};
+        if(!ReadSelectionRange(self->editor,&r)||r.length<2||r.length>4096)return;
+        NSString *sel=get(self->editor,kAXSelectedTextAttribute);
+        if(![sel isKindOfClass:NSString.class])return;
+        NSString *trimmed=[sel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if(trimmed.length<2||trimmed.length>4096||Sensitive(trimmed))return;
+        NSString *fullDraft=get(self->editor,kAXValueAttribute);
+        if(![fullDraft isKindOfClass:NSString.class]||fullDraft.length>65536)return;
+        if([trimmed isEqual:self->activeSelection]&&self->choices.count)return;
+        [self->wait invalidate];self->wait=nil;
+        self->activeSelection=trimmed;
+        [self analyze:fullDraft selection:trimmed trigger:@"composer_selection"];
+    }];
 }
-- (void)bindContext {
-    if(!editor)return;
-    id win=get(editor,kAXWindowAttribute);
-    NSUInteger mark=windowMark(win);
-    if(![scope isEqual:editor]||scopeMark!=mark||NSProcessInfo.processInfo.systemUptime-scopeTime>1800){
-        [self clearContext:nil];scope=editor;scopeMark=mark;
-    }
-    scopeTime=NSProcessInfo.processInfo.systemUptime;
-}
-- (void)selectProject:(id)sender{
-    if(!editor)return;
-    [self bindContext];
-    NSOpenPanel *picker=NSOpenPanel.openPanel;
-    picker.canChooseDirectories=YES;picker.canChooseFiles=NO;picker.allowsMultipleSelection=NO;
-    picker.prompt=@"允许本次读取";
-    picker.message=@"允许在当前输入框中检查项目清单、AGENTS.md、README.md、DECISIONS.md 并监听 .agents/skills 和 .codex/skills。每份最多 64 KB，项目技能仅在内存保留，不自动执行。";
-    if([picker runModal]==NSModalResponseOK){
-        project=ProjectHints(picker.URL);catalog.project=picker.URL;localRows=ProjectSkills(picker.URL);
-        if(!catalog.paused)[catalog start];
-        scopeTime=NSProcessInfo.processInfo.systemUptime;
-    }
-}
-- (void)suggest {
-    if(![self focused]||![self isComposer:editor]||[self selection:NO]){[self record:@"焦点或选区已变化"];return;}
+- (void)suggestDraft {
+    if(![self focused]||!editor)return;
     NSNumber *count=get(editor,kAXNumberOfCharactersAttribute);
     if(!count)return;
     observedLength=count.integerValue;
-    if(observedLength<=1){lastIDs=nil;insertedLength=0;return;}
+    if(observedLength<=1){lastIDs=nil;return;}
     if(observedLength>65537){[self record:@"输入过长"];return;}
+    // 若用户当前正在主输入框内划词选中，优先交由划词推荐处理
+    CFRange r={0};
+    if(ReadSelectionRange(editor,&r)&&r.length>=2)return;
     NSString *value=get(editor,kAXValueAttribute);
     if(![value isKindOfClass:NSString.class]||value.length>65536)return;
-    [self bindContext];
-    NSString *query=value;
-    if(insertedLength&&value.length>=insertedLength&&
-       [value substringToIndex:insertedLength].hash==insertedHash){
-        query=[value substringFromIndex:insertedLength];
-        if(query.length<2)return;
-    }
-    [self analyze:query value:value manual:NO];
+    [self analyze:value selection:nil trigger:@"draft_pause"];
 }
 - (void)bindShortcut {
     NSString *name=configuration[@"shortcut"]?:@"option";
-    if([keyName isEqual:name])return;
+    if([keyName isEqual:name]&&shortcut!=NULL)return;
     if(shortcut){UnregisterEventHotKey(shortcut);shortcut=NULL;}
     keyName=name;conflict=NO;
     if([name isEqual:@"off"]){lastConflict=NO;return;}
     UInt32 modifiers=optionKey|([name isEqual:@"shift"]?shiftKey:[name isEqual:@"control"]?controlKey:0);
-    conflict=!handler||RegisterEventHotKey(kVK_Space,modifiers,(EventHotKeyID){'SWis',3},GetApplicationEventTarget(),0,&shortcut)!=noErr;lastConflict=conflict;
+    conflict=!handler||RegisterEventHotKey(kVK_Space,modifiers,(EventHotKeyID){'SWis',3},GetApplicationEventTarget(),0,&shortcut)!=noErr;
+    lastConflict=conflict;
 }
 - (void)armDismiss {
     activity=NSProcessInfo.processInfo.systemUptime;
     if(handler&&!esc)RegisterEventHotKey(kVK_Escape,0,(EventHotKeyID){'SWis',2},GetApplicationEventTarget(),0,&esc);
 }
-// A nonempty result with no text means a selection that cannot safely be read.
-- (NSDictionary *)selection:(BOOL)includePointer {
-    if(!application||!target(owner)||paused||!trusted())return nil;
-    id win=get(application,kAXFocusedWindowAttribute);
-    id focus=get(application,kAXFocusedUIElementAttribute);
-    if([get(focus,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])return @{@"unreadable":@YES};
-    NSMutableArray *starts=[NSMutableArray array];
-    if(focus)[starts addObject:focus];
-    if(includePointer){
-        NSPoint at=NSEvent.mouseLocation;AX hit=NULL;
-        if(AXUIElementCopyElementAtPosition(ax(application),at.x,NSMaxY(NSScreen.screens.firstObject.frame)-at.y,&hit)==kAXErrorSuccess&&hit)
-            [starts addObject:CFBridgingRelease(hit)];
-    }
-    BOOL unreadable=NO;
-    for(id start in starts){
-        if(![get(start,kAXWindowAttribute) isEqual:win])continue;
-        id item=start;
-        for(int d=0;item&&d<16;d++,item=get(item,kAXParentAttribute)){
-            NSString *role=get(item,kAXRoleAttribute);
-            BOOL web=[role isEqual:@"AXWebArea"];
-            if([get(item,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])break;
-            if(!(web||[role isEqual:@"AXStaticText"]||[role isEqual:@"AXTextArea"]||[role isEqual:@"AXGroup"]))continue;
-            id range=get(item,kAXSelectedTextRangeAttribute);
-            CFRange r={0};
-            BOOL valid=range&&CFGetTypeID((__bridge CFTypeRef)range)==AXValueGetTypeID()&&AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&r);
-            if(valid&&r.length>65536)return @{@"unreadable":@YES};
-            NSString *text=get(item,kAXSelectedTextAttribute);
-            if([text isKindOfClass:NSString.class]&&text.length&&(!valid||r.length>0)){
-                if(text.length>65536)return @{@"unreadable":@YES};
-                NSRect box=NSZeroRect;CFTypeRef result=NULL;
-                if(valid&&AXUIElementCopyParameterizedAttributeValue(ax(item),kAXBoundsForRangeParameterizedAttribute,(__bridge CFTypeRef)range,&result)==kAXErrorSuccess&&result){
-                    if(CFGetTypeID(result)==AXValueGetTypeID())AXValueGetValue(result,kAXValueCGRectType,&box);
-                    CFRelease(result);
-                }
-                if(NSIsEmptyRect(box)&&[item isEqual:editor])box=bounds(group);
-                return @{@"element":item,@"text":text,@"rect":[NSValue valueWithRect:box],@"window":win,@"range":@(r.location)};
+- (void)analyze:(NSString *)value selection:(NSString *)selection trigger:(NSString *)trigger {
+    if(!core||!activeHost||!editor)return;
+    NSInteger token=++epoch;
+    BOOL manual=[trigger isEqual:@"manual_search"];
+    BOOL fromSel=[trigger isEqual:@"composer_selection"];
+    lastTrigger=fromSel?@"输入框划词":manual?@"主动搜索":@"输入停顿";
+    NSTimeInterval started=NSProcessInfo.processInfo.systemUptime;
+    if(Sensitive(value)||(selection.length&&Sensitive(selection))){[self record:@"敏感内容已跳过"];return;}
+
+    NSString *hostId=[self currentHostId];
+    id win=get(editor,kAXWindowAttribute);
+    NSString *wkey=windowKeyFor(win,editor);
+    NSMutableDictionary *payload=[@{
+        @"host_id":hostId,
+        @"window_key":wkey,
+        @"draft":value?:@"",
+        @"trigger":trigger
+    } mutableCopy];
+    if(selection.length)payload[@"selection_text"]=selection;
+    NSString *reqJSON=encodeJSON(payload);
+
+    NSBlockOperation *op=[NSBlockOperation new];
+    __weak NSBlockOperation *weakOp=op;
+    [op addExecutionBlock:^{
+        NSOperation *job=weakOp;
+        if(!job||job.cancelled||!self->core)return;
+        id parsed=takeFFIJSON(skiiil_recommend(self->core,reqJSON.UTF8String));
+        if(job.cancelled||![parsed isKindOfClass:NSDictionary.class])return;
+        NSDictionary *plan=parsed;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(self->epoch!=token||!trusted())return;
+            self->lastLatency=[NSString stringWithFormat:@"%.0f ms",(NSProcessInfo.processInfo.systemUptime-started)*1000];
+            NSArray *steps=plan[@"steps"];
+            [self record:[NSString stringWithFormat:@"%@ · %@",[self currentHostName],
+                steps.count?[NSString stringWithFormat:@"匹配 %ld 项",(long)steps.count]:@"未找到明确匹配"]];
+            if(manual){
+                if(self->palette.visible&&[self->originWindow isEqual:get(self->application,kAXFocusedWindowAttribute)]&&
+                   self->originMark==windowMark(self->originWindow))[self->palette showPlan:plan];
+                return;
             }
-            if((valid&&r.length)||(!valid&&!text&&[item isEqual:editor]))unreadable=YES;
-            if(web||(!includePointer&&[item isEqual:editor]))break;
-        }
-    }
-    return unreadable?@{@"unreadable":@YES}:nil;
-}
-- (void)selectionChanged {
-    if(paused||writing||palette.visible||!target(owner))return;
-    [selectionTimer invalidate];
-    if(selected)[self hide:YES];
-    selectionTimer=[NSTimer scheduledTimerWithTimeInterval:.10 repeats:NO block:^(NSTimer *t){
-        if(self->palette.visible||!target(self->owner)||NSEvent.pressedMouseButtons)return;
-        NSDictionary *hit=[self selection:YES];
-        if(!hit[@"text"])return;
-        [self hide:YES];self->selected=YES;
-        self->selectionMark=[hit[@"text"] hash]^[hit[@"range"] hash]^windowMark(hit[@"window"]);
-        [self->bubble show:@"推荐技能" anchor:[hit[@"rect"] rectValue]];
-        [self armDismiss];
+            if(![self focused]||![value isEqual:get(self->editor,kAXValueAttribute)])return;
+            if(!steps.count)return;
+            [self displayPlan:plan value:value];
+        });
     }];
+    [queue addOperation:op];
 }
-- (void)mouse:(NSEvent *)event{
-    if(!target(owner)||paused||Hovering(palette)||Hovering(panel)||Hovering(bubble))return;
-    if(event.type==NSEventTypeLeftMouseUp)[self selectionChanged];
-    else [self hide:NO];
-}
-- (void)bubbleClick {
-    if(asking){
-        [self hide:YES];
-        NSAlert *alert=[NSAlert new];alert.messageText=@"允许本机 7B 复核？";
-        alert.informativeText=@"智能模式遇到不明确的需求时，可将部分文字和候选技能名交给本机 Ollama。可在命令中心更改。";
-        [alert addButtonWithTitle:@"允许本机复核"];[alert addButtonWithTitle:@"保持关闭"];
-        center(@[@"setting",@"local7B",[alert runModal]==NSAlertFirstButtonReturn?@"allow":@"deny"]);return;
+- (void)displayPlan:(NSDictionary *)plan value:(NSString *)value {
+    NSArray *found=plan[@"steps"];
+    if(!found.count||writing||![self focused])return;
+    NSRect rect=bounds(group);if(NSIsEmptyRect(rect))return;
+    draft=[value copy];choices=found;panel.limit=[configuration[@"limit"] integerValue]?:3;
+    panel.discussion=[plan[@"hold"] boolValue];panel.expanded=NO;
+    BOOL usedSel=[plan[@"used_selection"] boolValue];
+    panel.source=usedSel?[NSString stringWithFormat:@"%@ · 选中内容",[self currentHostName]]:
+        [plan[@"resume"] boolValue]?@"接续上次选择":
+        [plan[@"deep"] boolValue]?@"本机深度复核":
+        [NSString stringWithFormat:@"%@ · 点选加入",[self currentHostName]];
+    [self armDismiss];
+    if(keys&&handler)RegisterEventHotKey(kVK_Tab,0,(EventHotKeyID){'SWis',1},GetApplicationEventTarget(),0,&tab);
+    [panel present:found anchor:rect shortcuts:tab!=NULL];
+    NSArray *ids=[found valueForKey:@"id"];
+    if(![ids isEqual:lastIDs]){
+        lastIDs=ids;center([@[@"event",@"suggest"] arrayByAddingObjectsFromArray:ids]);
     }
-    [self invoke];
-}
-// Search only roles and structure, never read chat messages to find the composer.
-- (id)uniqueComposer:(id)window {
-    if(!window)return nil;
-    NSMutableArray *stack=[NSMutableArray arrayWithObject:window];
-    id found=nil;
-    for(int i=0;stack.count&&i<1400;i++){
-        id node=stack.lastObject;[stack removeLastObject];
-        NSString *role=get(node,kAXRoleAttribute);
-        if([role isEqual:@"AXTextArea"]){
-            if([self isComposer:node]){
-                if(found)return nil;
-                found=node;
-            }
-        }else if(![@[@"AXStaticText",@"AXLink",@"AXButton",@"AXImage",@"AXTextField"] containsObject:role])
-            [stack addObjectsFromArray:get(node,kAXChildrenAttribute)?:@[]];
-    }
-    return stack.count?nil:found;
-}
-- (NSDictionary *)ownedFor:(id)field value:(NSString *)value {
-    return [managedField isEqual:field]&&[managed[@"echo"] isEqual:value]&&
-        managedMark==windowMark(get(field,kAXWindowAttribute))?managed:nil;
 }
 - (void)invoke {
-    if(paused||!target(owner)||!trusted())return;
+    // 严格遵守仅在主对话输入框聚焦时响应快捷搜索
+    if(paused||!trusted()||![self focused]||!editor||!activeHost)return;
     if(palette.visible){[palette finish];return;}
-    BOOL fromSelection=selected;
     [self hide:YES];
-    NSDictionary *hit=[self selection:YES];
-    if(fromSelection&&selectionMark!=([hit[@"text"] hash]^[hit[@"range"] hash]^windowMark(hit[@"window"])))hit=nil;
-    original=nil;originField=nil;originHit=nil;
-    originWindow=get(application,kAXFocusedWindowAttribute);originMark=windowMark(originWindow);
-    NSString *query=hit[@"text"];
-    NSString *note=@"收藏与最近使用";
-    NSRect rect=hit?[hit[@"rect"] rectValue]:bounds(group);
-    if(hit||fromSelection){
-        note=@"无法读取选区，请重选或直接搜索";
-        if(query.length){
-            id field=([self focused]&&[self isComposer:editor])?editor:[self uniqueComposer:originWindow];
-            id value=get(field,kAXValueAttribute);
-            if([value isKindOfClass:NSString.class]&&[value length]<=65536&&[originWindow isEqual:get(field,kAXWindowAttribute)]){
-                original=value;originField=field;originHit=hit;
-                note=@"已选文字 · 加入当前草稿";
-            }else note=@"未找到唯一输入框 · 可复制提示词";
+    originWindow=get(application,kAXFocusedWindowAttribute);
+    originMark=windowMark(originWindow);
+    originField=editor;
+    originHostId=[self currentHostId];
+    originWindowKey=windowKeyFor(originWindow,editor);
+    id value=get(editor,kAXValueAttribute);
+    original=[value isKindOfClass:NSString.class]&&[value length]<=65536?value:nil;
+
+    // 优先读取主输入框内选中文字作为搜索初始查询
+    NSString *query=original;
+    CFRange selRange={0};
+    if(ReadSelectionRange(editor,&selRange)&&selRange.length>=2&&selRange.length<=4096){
+        NSString *sel=get(editor,kAXSelectedTextAttribute);
+        if([sel isKindOfClass:NSString.class]&&sel.length>=2)query=sel;
+    }
+
+    NSArray *hostRows=core?takeFFIJSON(skiiil_get_host_catalog(core,originHostId.UTF8String)):@[];
+    NSMutableArray *usableRows=[NSMutableArray new];
+    if([hostRows isKindOfClass:NSArray.class]){
+        for(NSDictionary *r in hostRows){
+            if([r[@"kind"] isEqual:@"技能"]&&[@[@"已注册",@"手动调用"] containsObject:r[@"status"]])[usableRows addObject:r];
         }
-    }else if([self focused]&&[self isComposer:editor]){
-        [self bindContext];
-        id value=get(editor,kAXValueAttribute);
-        if([value isKindOfClass:NSString.class]&&[value length]<=65536){
-            original=value;originField=editor;query=value;
-        }else note=@"草稿不可读或过长，请直接搜索";
-    }else note=@"未读到选区 · 搜索后可复制提示词";
+    }
     NSDictionary *prefs=ReadJSON(store(@"preferences.json"));
-    NSArray *rows=AllowedSkills(ReadJSON(store(@"inventory.json"))[@"rows"],prefs);
     NSMutableArray *stars=[NSMutableArray array];
     for(id ids in prefs[@"stars"])if([ids isKindOfClass:NSArray.class])[stars addObjectsFromArray:ids];
-    palette.inDraft=[[self ownedFor:originField value:original][@"steps"] valueForKey:@"id"]?:@[];
-    [palette openAt:rect rows:rows favorites:stars recent:[NSUserDefaults.standardUserDefaults arrayForKey:@"Recent"]?:@[] note:note];
-    if(query.length>=2&&!Sensitive(query))[self analyze:query value:nil manual:YES];
+
+    NSString *note=[NSString stringWithFormat:@"%@ · 收藏与最近使用",[self currentHostName]];
+    palette.inDraft=@[];
+    [palette openAt:bounds(group) rows:usableRows favorites:stars recent:[NSUserDefaults.standardUserDefaults arrayForKey:@"Recent"]?:@[] note:note];
+    if(query.length>=2&&!Sensitive(query))[self analyze:query selection:nil trigger:@"manual_search"];
 }
 - (void)closeSearch {
     [self hide:YES];
     dispatch_async(dispatch_get_main_queue(),^{
-        if(!self->palette.visible){self->original=nil;self->originField=nil;self->originWindow=nil;self->originHit=nil;}
+        if(!self->palette.visible){self->original=nil;self->originField=nil;self->originWindow=nil;}
     });
 }
 - (void)searchFor:(NSString *)query {
     [queue cancelAllOperations];epoch++;[wait invalidate];
     if(query.length<2||Sensitive(query))return;
     wait=[NSTimer scheduledTimerWithTimeInterval:.15 repeats:NO block:^(NSTimer *t){
-        if(self->palette.visible)[self analyze:query value:nil manual:YES];
+        if(self->palette.visible)[self analyze:query selection:nil trigger:@"manual_search"];
     }];
+}
+- (void)acceptSearch:(NSArray *)items hold:(BOOL)hold {
+    if(!items.count||paused||writing||!trusted()||!owner||!owner.active)return;
+    if(![originWindow isEqual:get(application,kAXFocusedWindowAttribute)]||originMark!=windowMark(originWindow))return;
+    if(!original){[self offerCopy:items hold:hold];return;}
+    NSString *snapshot=original;
+    id field=originField,window=originWindow;
+    NSUInteger mark=originMark;
+    NSInteger token=epoch;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,65*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(self->epoch!=token||self->paused||!trusted()||
+           ![window isEqual:get(self->application,kAXFocusedWindowAttribute)]||
+           mark!=windowMark(window)||![snapshot isEqual:get(field,kAXValueAttribute)]){
+            NSBeep();return;
+        }
+        if(![self->editor isEqual:field]||![self focused]){[self offerCopy:items hold:hold];return;}
+        [self insertItems:items pending:items hold:hold before:snapshot];
+    });
+}
+- (void)pick:(NSInteger)i {
+    if(i==-1&&bubble.visible){[self hide:NO];return;}
+    if(!trusted()||![self focused]){[self hide:YES];return;}
+    if(i==-3){
+        panel.expanded=!panel.expanded;
+        [panel present:choices anchor:bounds(group) shortcuts:tab!=NULL];return;
+    }
+    if(i==-1){[self hide:NO];return;}
+    if(!choices.count||i>=(NSInteger)choices.count||i<-2||(panel.discussion&&i>0))return;
+    NSString *before=draft;
+    if(![get(editor,kAXValueAttribute) isEqual:before]){[self hide:YES];return;}
+    if(i>=0&&choices.count>1&&!panel.discussion&&(NSEvent.modifierFlags&NSEventModifierFlagShift)){
+        if(!panelBatch)panelBatch=[NSMutableArray new];
+        if([panelBatch containsObject:choices[i]])[panelBatch removeObject:choices[i]];
+        else [panelBatch addObject:choices[i]];
+        panel.batch=[panelBatch valueForKey:@"id"];
+        [panel present:choices anchor:bounds(group) shortcuts:tab!=NULL];return;
+    }
+    NSArray *chosen=i==-2?(panelBatch.count?[panelBatch copy]:choices):@[choices[i]];
+    NSArray *pending=i==-2?chosen:[choices subarrayWithRange:NSMakeRange(i,choices.count-i)];
+    [self insertItems:chosen pending:pending hold:panel.discussion before:before];
 }
 - (void)remember:(NSArray *)items {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
@@ -495,203 +480,73 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
 }
 - (void)offerCopy:(NSArray *)items hold:(BOOL)hold {
     NSAlert *alert=[NSAlert new];alert.messageText=@"无法安全加入草稿";
-    alert.informativeText=@"请重新聚焦原输入框再试，或仅复制技能提示词。";
+    alert.informativeText=@"请重新聚焦原主输入框再试，或仅复制技能提示词。";
     [alert addButtonWithTitle:@"取消"];[alert addButtonWithTitle:@"复制提示词"];
     if([alert runModal]==NSAlertSecondButtonReturn){
         NSPasteboard *board=NSPasteboard.generalPasteboard;
         [board clearContents];[board setString:Instruction(items,hold) forType:NSPasteboardTypeString];
     }
 }
-- (void)acceptSearch:(NSArray *)items hold:(BOOL)hold {
-    if(!items.count||paused||writing||!target(owner)||!trusted())return;
-    if(![originWindow isEqual:get(application,kAXFocusedWindowAttribute)]||originMark!=windowMark(originWindow))return;
-    if(!original){[self offerCopy:items hold:hold];return;}
-    NSString *snapshot=original;
-    id field=originField,window=originWindow;
-    NSDictionary *hit=originHit;
-    NSUInteger mark=originMark;
-    NSInteger token=epoch;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,65*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        if(self->epoch!=token||!target(self->owner)||self->paused||!trusted()||
-           ![window isEqual:get(self->application,kAXFocusedWindowAttribute)]||
-           ![window isEqual:get(field,kAXWindowAttribute)]||mark!=windowMark(window)||
-           ![snapshot isEqual:get(field,kAXValueAttribute)]||![self isComposer:field]){
-            NSBeep();return;
-        }
-        NSString *quote=nil;
-        if(hit){
-            if(![hit[@"text"] isEqual:get(hit[@"element"],kAXSelectedTextAttribute)]){NSBeep();return;}
-            if(![hit[@"element"] isEqual:field]&&![snapshot stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
-                quote=hit[@"text"];
-        }
-        if(![get(self->application,kAXFocusedUIElementAttribute) isEqual:field]){
-            if(!hit||AXUIElementSetAttributeValue(ax(field),kAXFocusedAttribute,kCFBooleanTrue)!=kAXErrorSuccess){
-                [self offerCopy:items hold:hold];return;
-            }
-            [self tick];
-        }
-        if(![self->editor isEqual:field]||![self focused]){[self offerCopy:items hold:hold];return;}
-        [self bindContext];
-        [self insertItems:items pending:items hold:hold before:snapshot quote:quote];
-    });
-}
-- (void)analyze:(NSString *)query value:(NSString *)value manual:(BOOL)manual {
-    NSInteger token=epoch;
-    lastTrigger=manual?(originHit?@"选中文字":@"主动搜索"):@"输入停顿";
-    NSTimeInterval started=NSProcessInfo.processInfo.systemUptime;
-    if(Sensitive(query)){[self record:@"敏感内容已跳过"];return;}
-    NSDictionary *rules=aliases,*cfg=ReadJSON(store(@"recommendation.json"));
-    NSString *setting=mode(),*sensitivity=cfg[@"sensitivity"]?:@"balanced";
-    BOOL contextual=!manual||original!=nil;
-    NSDictionary *state=@{@"mode":setting,@"project":contextual&&project?project:@{},@"prior":contextual&&memory?memory:@[],
-        @"hold":@(contextual&&priorHold),@"manual":@(manual),@"sensitivity":sensitivity,@"allow7B":@([cfg[@"local7B"] isEqual:@"allow"]),
-        @"examples":examples,@"flows":ReadFlows(store(@"workflows.json"))};
-    NSDictionary *rows=ReadJSON(store(@"inventory.json"))[@"rows"];
-    NSDictionary *preferences=ReadJSON(store(@"preferences.json"));
-    NSBlockOperation *op=[NSBlockOperation new];
-    __weak NSBlockOperation *weakOp=op;
-    [op addExecutionBlock:^{
-        NSOperation *job=weakOp;
-        if(!job||job.cancelled)return;
-        NSMutableDictionary *ctx=state.mutableCopy;
-        ctx[@"mode"]=@"light";
-        NSDictionary *plan=Recommend(query,rows,preferences,rules,ctx);
-        BOOL reliable=[plan[@"steps"] count]&&![plan[@"weak"] boolValue]&&(![plan[@"reconsider"] boolValue]||[plan[@"visual"] boolValue]);
-        if(!reliable&&![setting isEqual:@"light"]&&!job.cancelled){
-            ctx[@"mode"]=setting;
-            if(!manual)ctx[@"preview"]=^(NSDictionary *early){
-                dispatch_async(dispatch_get_main_queue(),^{
-                    if(self->epoch==token&&[self focused]&&trusted()&&[value isEqual:get(self->editor,kAXValueAttribute)]&&
-                       self->scopeMark==windowMark(get(self->editor,kAXWindowAttribute))&&![self selection:NO]&&
-                       [ReadJSON(store(@"recommendation.json")) isEqual:cfg])[self displayPlan:early value:value];
-                });
-            };
-            ctx[@"worker"]=^NSDictionary *(NSDictionary *req){
-                if(job.cancelled||![ReadJSON(store(@"recommendation.json")) isEqual:cfg])return @{};
-                if(!req[@"deep"]&&![NSFileManager.defaultManager fileExistsAtPath:store(@"skiiil-vectors-v4.json")])return @{};
-                return localModel(req,job);
-            };
-            plan=Recommend(query,rows,preferences,rules,ctx);
-        }
-        if(job.cancelled)return;
-        dispatch_async(dispatch_get_main_queue(),^{
-            if(self->epoch!=token||!target(self->owner)||!trusted()||![ReadJSON(store(@"recommendation.json")) isEqual:cfg])return;
-            self->lastLatency=[NSString stringWithFormat:@"%.0f ms",(NSProcessInfo.processInfo.systemUptime-started+(manual?0:([cfg[@"delay"] doubleValue]?:600)/1000))*1000];
-            [self record:[plan[@"steps"] count]?[NSString stringWithFormat:@"匹配 %ld 项%@",(long)[plan[@"steps"] count],[plan[@"weak"] boolValue]?@" · 弱提示":@""]:@"未找到明确匹配"];
-            if(manual){
-                if(self->palette.visible&&[self->originWindow isEqual:get(self->application,kAXFocusedWindowAttribute)]&&
-                    self->originMark==windowMark(self->originWindow))[self->palette showPlan:plan];
-                return;
-            }
-            if(![self focused]||![value isEqual:get(self->editor,kAXValueAttribute)]||[self selection:NO]||
-               self->scopeMark!=windowMark(get(self->editor,kAXWindowAttribute)))return;
-            if(self->choices.count)return; // Never reorder targets under the pointer.
-            BOOL weak=[plan[@"weak"] boolValue];
-            if(![plan[@"steps"] count]||weak){
-                if([sensitivity isEqual:@"quiet"])return;
-                NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-                BOOL ask=[setting isEqual:@"smart"]&&[cfg[@"local7B"] isEqual:@"ask"]&&[plan[@"reconsider"] boolValue]&&![defaults boolForKey:@"Notified7B"];
-                if(ask){
-                    [defaults setBool:YES forKey:@"Notified7B"];self->asking=YES;
-                    [self->bubble show:@"本机深度分析？" anchor:bounds(self->group)];[self armDismiss];return;
-                }
-                if(!weak)return;
-                if(![sensitivity isEqual:@"active"]){
-                    [self->bubble show:@"看看技能" anchor:bounds(self->group)];[self armDismiss];return;
-                }
-            }
-            [self displayPlan:plan value:value];
-        });
-    }];
-    [queue addOperation:op];
-}
-- (void)displayPlan:(NSDictionary *)plan value:(NSString *)value {
-    NSArray *found=plan[@"steps"];
-    if(!found.count||writing||![self focused])return;
-    if(memory.count&&![plan[@"resume"] boolValue]){
-        NSArray *ids=[found valueForKey:@"id"];
-        if(![[NSSet setWithArray:memory] intersectsSet:[NSSet setWithArray:ids]]){
-            memory=nil;priorHold=NO;
-        }
-    }
-    NSRect rect=bounds(group);if(NSIsEmptyRect(rect))return;
-    draft=[value copy];choices=found;panel.limit=[configuration[@"limit"] integerValue]?:3;
-    panel.discussion=[plan[@"hold"] boolValue];panel.expanded=NO;
-    panel.source=[plan[@"resume"] boolValue]?@"接续上次选择":[plan[@"deep"] boolValue]?@"本机深度分析":[plan[@"project"] boolValue]?@"结合项目偏好":@"点选加入草稿";
-    [self armDismiss];
-    if(keys&&handler)RegisterEventHotKey(kVK_Tab,0,(EventHotKeyID){'SWis',1},GetApplicationEventTarget(),0,&tab);
-    [panel present:found anchor:rect shortcuts:tab!=NULL];
-    NSArray *ids=[found valueForKey:@"id"];
-    if(![ids isEqual:lastIDs]){
-        lastIDs=ids;center([@[@"event",@"suggest"] arrayByAddingObjectsFromArray:ids]);
-    }
-}
-- (void)pick:(NSInteger)i {
-    if(i==-1&&bubble.visible){[self hide:NO];return;}
-    if(!trusted()||![self focused]||![scope isEqual:editor]||scopeMark!=windowMark(get(editor,kAXWindowAttribute))){[self hide:YES];return;}
-    if(i==-3){
-        panel.expanded=!panel.expanded;
-        [panel present:choices anchor:bounds(group) shortcuts:tab!=NULL];return;
-    }
-    if(i==-1){[self hide:NO];return;}
-    if(!choices.count||i>=(NSInteger)choices.count||i< -2||(panel.discussion&&i>0))return;
-    NSString *before=draft;
-    if(![get(editor,kAXValueAttribute) isEqual:before]||![self isComposer:editor]){[self hide:YES];return;}
-    if(i>=0&&choices.count>1&&!panel.discussion&&(NSEvent.modifierFlags&NSEventModifierFlagShift)){
-        if(!panelBatch)panelBatch=[NSMutableArray new];
-        if([panelBatch containsObject:choices[i]])[panelBatch removeObject:choices[i]];
-        else [panelBatch addObject:choices[i]];
-        panel.batch=[panelBatch valueForKey:@"id"];
-        [panel present:choices anchor:bounds(group) shortcuts:tab!=NULL];return;
-    }
-    NSArray *chosen=i==-2?(panelBatch.count?[panelBatch copy]:choices):@[choices[i]];
-    NSArray *pending=i==-2?chosen:[choices subarrayWithRange:NSMakeRange(i,choices.count-i)];
-    [self insertItems:chosen pending:pending hold:panel.discussion before:before quote:nil];
-}
-- (void)insertItems:(NSArray *)items pending:(NSArray *)pending hold:(BOOL)hold before:(NSString *)before quote:(NSString *)quote {
-    if(writing||![self focused]||!trusted())return;
-    NSArray *allowed=AllowedSkills(ReadJSON(store(@"inventory.json"))[@"rows"],ReadJSON(store(@"preferences.json")));
-    for(NSDictionary *item in items){
-        NSUInteger idx=[[allowed valueForKey:@"id"] indexOfObject:item[@"id"]];
-        if(idx==NSNotFound||[item[@"ambiguous"] boolValue]!=[allowed[idx][@"ambiguous"] boolValue]){
-            [self hide:YES];[bubble show:@"请重新选择技能" anchor:bounds(group)];[self armDismiss];return;
-        }
-    }
+- (void)insertItems:(NSArray *)items pending:(NSArray *)pending hold:(BOOL)hold before:(NSString *)before {
+    if(writing||![self focused]||!trusted()||!core||!activeHost)return;
     id field=editor,window=get(editor,kAXWindowAttribute);
-    NSUInteger mark=scopeMark;
+    NSUInteger mark=windowMark(window);
+    NSString *hostId=[self currentHostId];
+    NSString *wkey=windowKeyFor(window,field);
     BOOL (^valid)(void)=^BOOL{
-        return trusted()&&[self focused]&&[field isEqual:self->editor]&&
-            [window isEqual:get(field,kAXWindowAttribute)]&&windowMark(window)==mark;
+        return trusted()&&[self focused]&&[field isEqual:self->editor]&&windowMark(window)==mark;
     };
     if(!valid()||![before isEqual:get(field,kAXValueAttribute)])return;
-    NSDictionary *owned=[self ownedFor:field value:before];
     hold=hold||[before rangeOfString:@"先讨论|只讨论|先探讨|不改代码|先别做" options:NSRegularExpressionSearch].location!=NSNotFound;
-    NSDictionary *edit=PlanInsertion(before,quote,items,hold,owned,YES);
+
+    NSMutableArray *stepObjs=[NSMutableArray new];
+    for(NSDictionary *it in items){
+        [stepObjs addObject:@{
+            @"id":it[@"id"]?:@"",
+            @"title":it[@"title"]?:@"",
+            @"ambiguous":@([it[@"ambiguous"] boolValue]),
+            @"prompt_hint":it[@"prompt_hint"]?:it[@"desc"]?:@""
+        }];
+    }
+    NSDictionary *req=@{
+        @"host_id":hostId,
+        @"window_key":wkey,
+        @"draft":before,
+        @"steps":stepObjs,
+        @"hold":@(hold),
+        @"toggle":@YES
+    };
+    id parsed=takeFFIJSON(skiiil_plan_insertion(core,encodeJSON(req).UTF8String));
     [self hide:YES];
-    if(!edit){[self offerCopy:items hold:hold];return;}
+    if(![parsed isKindOfClass:NSDictionary.class]){[self offerCopy:items hold:hold];return;}
+    NSDictionary *edit=parsed;
     if([edit[@"unchanged"] boolValue]){[bubble show:@"已在草稿中" anchor:bounds(group)];[self armDismiss];return;}
+
     writing=YES;
-    BOOL ok=ApplyInsertion(field,owner.processIdentifier,edit,^BOOL{
-        return valid()&&[before isEqual:get(field,kAXValueAttribute)];
+    BOOL ok=ApplyInsertionChunks(field,owner.processIdentifier,edit,^BOOL{
+        return valid();
     });
     if(!ok){writing=NO;[self record:@"目标或选区无法确认"];[self offerCopy:items hold:hold];return;}
-    // Never retry an unverified write, even if the editor is late.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,160*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         self->writing=NO;
         if(!valid())return;
         NSString *echo=get(field,kAXValueAttribute),*expected=edit[@"echo"];
         if(![echo isEqual:expected]&&![echo isEqual:[expected stringByAppendingString:@"\n"]]&&
            !([expected hasSuffix:@"\n"]&&[expected isEqual:[echo stringByAppendingString:@"\n"]])){
-            self->managed=nil;[self->bubble show:@"请核对草稿" anchor:bounds(self->group)];[self armDismiss];return;
+            [self->bubble show:@"请核对草稿" anchor:bounds(self->group)];[self armDismiss];return;
         }
-        [self bindContext];
         self->observedLength=[get(field,kAXNumberOfCharactersAttribute) integerValue];
-        self->managed=@{@"prefix":edit[@"prefix"],@"steps":edit[@"steps"],@"echo":echo,@"hold":edit[@"hold"]};
-        self->managedField=field;self->managedMark=mark;
-        self->insertedLength=echo.length;self->insertedHash=echo.hash;
+        NSMutableDictionary *committedPlan=[edit mutableCopy];
+        committedPlan[@"echo"]=echo;
+        NSDictionary *commitReq=@{
+            @"host_id":hostId,
+            @"window_key":wkey,
+            @"plan":committedPlan,
+            @"pending_steps":[pending valueForKey:@"id"]?:@[]
+        };
+        if(self->core)skiiil_commit_insertion(self->core,encodeJSON(commitReq).UTF8String);
         BOOL adding=[edit[@"added"] count]>0;
-        self->memory=[(adding?pending:edit[@"steps"]) valueForKey:@"id"];
-        self->priorHold=[edit[@"hold"] boolValue];
         [self record:adding?@"草稿已核对":@"已移除自动插入项"];
         if(self->library.window.visible)[self captureComposer];
         if(adding){
@@ -705,15 +560,39 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         });
     });
 }
-- (void)activation:(NSNotification *)note {
-    if(!target(NSWorkspace.sharedWorkspace.frontmostApplication)){
-        if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=NSProcessInfo.processInfo.processIdentifier)libraryTarget=nil;
-        [self detach];owner=nil;application=nil;
+- (void)clearContext:(id)sender {
+    if(core&&activeHost&&editor){
+        id win=get(editor,kAXWindowAttribute);
+        skiiil_session_clear(core,[self currentHostId].UTF8String,windowKeyFor(win,editor).UTF8String);
     }
-    else [self tick];
+    if(catalog.project){
+        catalog.project=nil;localRows=nil;
+        if(!catalog.paused)[catalog start];
+    }
+    if(sender){[self hide:YES];lastIDs=nil;}
+}
+- (void)selectProject:(id)sender {
+    if(!editor||!core||!activeHost)return;
+    NSOpenPanel *picker=NSOpenPanel.openPanel;
+    picker.canChooseDirectories=YES;picker.canChooseFiles=NO;picker.allowsMultipleSelection=NO;
+    picker.prompt=@"允许本次读取";
+    picker.message=@"允许在当前输入框中检查项目清单、AGENTS.md、README.md、DECISIONS.md 并监听项目技能目录。每份最多 64 KB，项目技能仅在内存保留，不自动执行。";
+    if([picker runModal]==NSModalResponseOK){
+        id win=get(editor,kAXWindowAttribute);
+        skiiil_bind_project(core,[self currentHostId].UTF8String,windowKeyFor(win,editor).UTF8String,picker.URL.path.UTF8String);
+        catalog.project=picker.URL;localRows=ProjectSkills(picker.URL);
+        if(!catalog.paused)[catalog start];
+    }
+}
+- (void)activation:(NSNotification *)note {
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if(![self isTargetActive:front]){
+        if(front.processIdentifier!=NSProcessInfo.processInfo.processIdentifier)libraryTarget=nil;
+        [self detach];owner=nil;application=nil;activeHost=nil;
+    }else [self tick];
 }
 - (void)toggle:(id)sender {
-    libraryTarget=nil;[self clearContext:nil];paused=!paused;[NSUserDefaults.standardUserDefaults setBool:paused forKey:@"Paused"];[self detach];[self tick];
+    libraryTarget=nil;paused=!paused;[NSUserDefaults.standardUserDefaults setBool:paused forKey:@"Paused"];[self detach];[self tick];
 }
 - (void)keyboard:(id)sender {
     keys=!keys;[NSUserDefaults.standardUserDefaults setBool:keys forKey:@"Hotkeys"];[self hide:NO];
@@ -727,18 +606,28 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     [diagnosticLog insertObject:@[[NSDateFormatter localizedStringFromDate:NSDate.date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle],reason] atIndex:0];
     if(diagnosticLog.count>8)[diagnosticLog removeLastObject];
 }
-- (void)loadLibrary{
-    if(!library)return;
+- (void)loadLibrary {
+    if(!library||!core)return;
     NSInteger revision=++snapshotGeneration;
     [backend addOperationWithBlock:^{
-        NSDictionary *data=commandResult(@[@"native"]);
+        NSDictionary *data=commandResult(@[@"native"])?:@{};
+        id allRows=takeFFIJSON(skiiil_get_host_catalog(self->core,"all"));
         dispatch_async(dispatch_get_main_queue(),^{
             if(revision!=self->snapshotGeneration)return;
-            [self supply:data];
+            [self supply:data coreRows:[allRows isKindOfClass:NSArray.class]?allRows:@[]];
         });
     }];
 }
-- (void)supply:(NSDictionary *)data{
+- (NSString *)hostCountSummary {
+    if(!hostCounts.count)return [NSString stringWithFormat:@"%ld 项可推荐",(long)knownCount];
+    NSMutableArray *parts=[NSMutableArray new];
+    for(NSString *k in [[hostCounts allKeys] sortedArrayUsingSelector:@selector(compare:)]){
+        NSInteger n=[hostCounts[k] integerValue];
+        if(n>0)[parts addObject:[NSString stringWithFormat:@"%@ %ld",k,(long)n]];
+    }
+    return parts.count?[parts componentsJoinedByString:@" · "]:@"等待目录同步";
+}
+- (void)supply:(NSDictionary *)data coreRows:(NSArray *)coreRows {
     NSMutableDictionary *settings=[data[@"settings"] mutableCopy]?:[NSMutableDictionary new];
     settings[@"auto"]=paused?@"off":@"on";settings[@"tab"]=keys?@"on":@"off";
     settings[@"watch"]=catalog.paused?@"off":@"on";
@@ -749,43 +638,40 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     library.recent=[NSUserDefaults.standardUserDefaults arrayForKey:@"Recent"]?:@[];
     NSMutableArray *rows=[NSMutableArray new],*saved=[NSMutableArray new];
     for(NSArray *ids in data[@"prefs"][@"stars"])if(ids.count==1)[saved addObject:ids[0]];
-    NSArray *available=AllowedSkills(data[@"rows"],@{});
-    NSArray *ids=[available valueForKey:@"id"];
-    for(NSString *k in data[@"rows"]){
-        NSDictionary *entry=data[@"rows"][k];
+    for(NSDictionary *entry in coreRows){
         if(![entry[@"kind"] isEqual:@"技能"]||[@[@"已移除",@"已停用"] containsObject:entry[@"status"]])continue;
-        NSUInteger index=[ids indexOfObject:k];
         NSMutableDictionary *r=entry.mutableCopy;
-        r[@"usable"]=@(index!=NSNotFound&&![entry[@"status"] isEqual:@"本地文件"]);
-        if(index!=NSNotFound)r[@"ambiguous"]=available[index][@"ambiguous"];
-        r[@"new"]=@([data[@"health"][@"new"] containsObject:k]);
+        r[@"usable"]=@([@[@"已注册",@"手动调用"] containsObject:entry[@"status"]]);
+        r[@"new"]=@([entry[@"is_new"] boolValue]);
         [rows addObject:r];
     }
-    for(NSDictionary *item in localRows.allValues)if(!data[@"rows"][item[@"id"]]){
+    for(NSDictionary *item in localRows.allValues){
         NSMutableDictionary *r=item.mutableCopy;r[@"usable"]=@NO;[rows addObject:r];
     }
-    NSArray *top=@[@"grill-me",@"imagegen",@"impeccable",@"code-review",@"prototype",@"spreadsheets"];
+    NSArray *top=@[@"grill-me",@"brainstorming",@"imagegen",@"impeccable",@"ui-ux-pro-max",@"code-review",@"prototype",@"spreadsheets"];
     [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){
         NSUInteger i=[top indexOfObject:ShortName(a[@"id"]).lowercaseString],j=[top indexOfObject:ShortName(b[@"id"]).lowercaseString];
         return i==j?[a[@"title"] localizedStandardCompare:b[@"title"]]:[@(i) compare:@(j)];
     }];
-    NSDate *last=[NSDate dateWithTimeIntervalSince1970:[data[@"updated"] doubleValue]];
-    NSString *time=data[@"updated"]?[NSDateFormatter localizedStringFromDate:last dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterMediumStyle]:@"尚未同步";
     NSMutableArray *details=[@[
-        @[@"辅助功能",library.connection],@[@"自动推荐",paused?@"已暂停":@"已开启"],
-        @[@"Codex 输入框",libraryTarget?@"已记录原窗口":@"等待聚焦"],
-        @[@"技能目录",catalog.state?:@"等待初始化"],@[@"上次有效同步",time],
-        @[@"全局可推荐",[@(knownCount) stringValue]],@[@"向量模型",modelStatus?:@"尚未检测"],
-        @[@"本机 7B",[[settings objectForKey:@"mode"] isEqual:@"deep"]?@"按需分析":[settings[@"mode"] isEqual:@"light"]?@"已关闭":[settings[@"local7B"] isEqual:@"allow"]?@"允许按需复核":@"未启用"],
-        @[@"快捷键",[settings[@"shortcut"] isEqual:@"off"]?@"已关闭":lastConflict?@"检测到冲突":@"Codex 前台生效"],
-        @[@"最近一次判断",lastReason?:@"暂无记录"],@[@"触发方式",lastTrigger?:@"—"],
-        @[@"耗时",lastLatency?:@"—"],@[@"近期事件"]
+        @[@"辅助功能",library.connection],
+        @[@"自动推荐",paused?@"已暂停":@"已开启 · 多宿主并发混合监听"],
+        @[@"监听范围",@"仅白名单智能体主对话输入框（含框内划词）"],
+        @[@"主输入框识别",composerDiag?:@"等待聚焦白名单智能体主输入框"],
+        @[@"技能目录",catalog.state?:@"等待初始化"],
+        @[@"各宿主可推荐",[self hostCountSummary]],
+        @[@"本机模型路由",modelStatus?:@"尚未检测"],
+        @[@"快捷键",[settings[@"shortcut"] isEqual:@"off"]?@"已关闭":lastConflict?@"检测到冲突":@"仅主输入框聚焦时生效"],
+        @[@"最近一次判断",lastReason?:@"暂无记录"],
+        @[@"触发方式",lastTrigger?:@"—"],
+        @[@"耗时",lastLatency?:@"—"],
+        @[@"近期事件"]
     ] mutableCopy];
     if(diagnosticLog.count)[details addObjectsFromArray:diagnosticLog];
     library.diagnostics=details;
     [library loadRows:rows favorites:saved];
 }
-- (void)nativeCommand:(NSString *)key value:(NSString *)value{
+- (void)nativeCommand:(NSString *)key value:(NSString *)value {
     BOOL on=[value isEqual:@"on"];
     if([key isEqual:@"refresh"]){[self refresh:nil];return;}
     if([key isEqual:@"settings"]){[library displayPage:@"设置"];return;}
@@ -805,24 +691,20 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         if(error)[NSApp presentError:error];
     }else{
         if(([key isEqual:@"mode"]&&[value isEqual:@"deep"])||([key isEqual:@"local7B"]&&[value isEqual:@"allow"])){
-            NSAlert *a=[NSAlert new];a.messageText=@"允许本机 7B 复核？";a.informativeText=@"疑难任务的部分输入和候选技能会交给这台 Mac 上的 Ollama。";
-            [a addButtonWithTitle:@"允许本机分析"];[a addButtonWithTitle:@"取消"];
+            NSAlert *a=[NSAlert new];a.messageText=@"允许本机对话模型复核？";a.informativeText=@"疑难任务的部分脱敏文字和候选技能名会交给本机回环模型服务。";
+            [a addButtonWithTitle:@"允许本机复核"];[a addButtonWithTitle:@"取消"];
             if([a runModal]!=NSAlertFirstButtonReturn){[self loadLibrary];return;}
-        }
-        if([key isEqual:@"notify"]&&on){
-            [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL allowed,NSError *error){
-                if(!allowed)dispatch_async(dispatch_get_main_queue(),^{[self nativeCommand:@"notify" value:@"off"];});
-            }];
         }
         BOOL rule=[@[@"prefer",@"mute",@"reset",@"save",@"unstar"] containsObject:key];
         NSArray *args=rule?@[key,value]:@[@"setting",key,value];
         [backend addOperationWithBlock:^{
             NSDictionary *result=commandResult(args);
+            if(self->core)skiiil_reload_config(self->core);
             dispatch_async(dispatch_get_main_queue(),^{
                 if(!result){[self record:@"设置未保存"];NSBeep();}
                 self->configuration=ReadJSON(store(@"recommendation.json"));
                 [self applyAppearance];
-                if([key isEqual:@"mode"]){[self->warmer cancelAllOperations];[self updated:YES];}
+                if([key isEqual:@"mode"])[self probeModelsAsync];
                 [self loadLibrary];
             });
         }];
@@ -830,23 +712,46 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     }
     [self loadLibrary];
 }
-- (void)applyAppearance{
+- (void)applyAppearance {
     NSString *theme=configuration[@"theme"];
     NSApp.appearance=[theme isEqual:@"dark"]?[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]:
         [theme isEqual:@"light"]?[NSAppearance appearanceNamed:NSAppearanceNameAqua]:nil;
     [NSUserDefaults.standardUserDefaults setBool:[configuration[@"reduce"] isEqual:@"on"] forKey:@"ReduceMotion"];
 }
-- (void)captureComposer{
-    if(![self focused]||![self isComposer:editor]||!trusted())return;
+- (void)captureComposer {
+    if(![self focused]||!trusted()||!activeHost)return;
     id window=get(editor,kAXWindowAttribute),value=get(editor,kAXValueAttribute);
     if(!window||![value isKindOfClass:NSString.class]||[value length]>65536)return;
-    libraryTarget=@{@"owner":owner,@"field":editor,@"window":window,@"mark":@(windowMark(window)),@"draft":value,
-        @"owned":[self ownedFor:editor value:value]?:@{},@"time":@(NSProcessInfo.processInfo.systemUptime)};
+    libraryTarget=@{@"owner":owner,@"host":activeHost,@"field":editor,@"window":window,
+                    @"mark":@(windowMark(window)),@"draft":value,
+                    @"time":@(NSProcessInfo.processInfo.systemUptime)};
+}
+- (void)waitAndInsertBack:(NSDictionary *)dest items:(NSArray *)items hold:(BOOL)hold attempt:(NSInteger)attempt {
+    [self tick];
+    id field=dest[@"field"];
+    NSRunningApplication *app=dest[@"owner"];
+    BOOL ready=app.active&&[self focused]&&[self->editor isEqual:field]&&
+        [dest[@"mark"] unsignedIntegerValue]==windowMark(dest[@"window"])&&
+        [get(field,kAXValueAttribute) isEqual:dest[@"draft"]];
+    if(ready){
+        if(items)[self insertItems:items pending:items hold:hold before:dest[@"draft"]];
+        else [self selectProject:nil];
+        return;
+    }
+    // 柔性退避轮询：最多等待 600 ms（15 次 × 40 ms），解决跨桌面/窗口唤醒超时误判
+    if(attempt<15&&!app.terminated){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,40*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            [self waitAndInsertBack:dest items:items hold:hold attempt:attempt+1];
+        });
+        return;
+    }
+    [self record:@"目标变化或切窗超时，停止插入"];
+    if(items)[self offerCopy:items hold:hold];
 }
 - (void)returnToComposer:(NSArray *)items {
     NSDictionary *dest=libraryTarget;
     NSRunningApplication *app=dest[@"owner"];
-    BOOL hold=priorHold||[dest[@"draft"] rangeOfString:@"先讨论|只讨论|先探讨|不改代码|先别做" options:NSRegularExpressionSearch].location!=NSNotFound;
+    BOOL hold=[dest[@"draft"] rangeOfString:@"先讨论|只讨论|先探讨|不改代码|先别做" options:NSRegularExpressionSearch].location!=NSNotFound;
     if(!dest||!trusted()||paused||app.terminated||NSProcessInfo.processInfo.systemUptime-[dest[@"time"] doubleValue]>300){
         if(items)[self offerCopy:items hold:hold];else NSBeep();
         return;
@@ -854,23 +759,11 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     BOOL close=![configuration[@"keepOpen"] isEqual:@"on"];
     if(close)[library.window orderOut:nil];
     if(@available(macOS 14,*))[app activateWithOptions:0];else [app activateWithOptions:NSApplicationActivateAllWindows];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,160*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        [self tick];
-        id field=dest[@"field"];
-        if(!target(app)||![self focused]||![self->editor isEqual:field]||
-           ![get(field,kAXWindowAttribute) isEqual:dest[@"window"]]||
-           [dest[@"mark"] unsignedIntegerValue]!=windowMark(dest[@"window"])||
-           ![get(field,kAXValueAttribute) isEqual:dest[@"draft"]]){
-            [self record:@"目标变化，停止插入"];
-            if(items)[self offerCopy:items hold:hold];return;
-        }
-        [self bindContext];
-        self->managed=dest[@"owned"];self->managedField=field;self->managedMark=self->scopeMark;
-        if(items)[self insertItems:items pending:items hold:hold before:dest[@"draft"] quote:nil];
-        else [self selectProject:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [self waitAndInsertBack:dest items:items hold:hold attempt:0];
     });
 }
-- (void)showLibrary:(NSString *)page{
+- (void)showLibrary:(NSString *)page {
     if(!library){
         library=[SkillLibrary new];__weak App *weak=self;
         library.command=^(NSString *key,NSString *value){[weak nativeCommand:key value:value];};
@@ -879,10 +772,8 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
         library.useSkills=^(NSArray *rows){[weak returnToComposer:rows];};
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(libraryClosed:) name:NSWindowWillCloseNotification object:library.window];
     }
-    if(target(owner)){libraryTarget=nil;[self captureComposer];}
-    if(!libraryTarget&&trusted()&&!paused&&target(NSWorkspace.sharedWorkspace.frontmostApplication)){
-        [self tick];[self captureComposer];
-    }
+    if(owner&&owner.active){libraryTarget=nil;[self captureComposer];}
+    if(activeHost[@"id"])library.activeHostFilter=activeHost[@"id"];
     [self hide:YES];[self loadLibrary];
     [library displayPage:page];[library.window makeKeyAndOrderFront:nil];
     if(@available(macOS 14,*))[NSApp activate];else [NSApp activateIgnoringOtherApps:YES];
@@ -893,97 +784,113 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
 - (void)settings:(id)sender{[self showLibrary:@"设置"];}
 - (void)quick:(id)sender{if([self focused])[self invoke];else{[self openCenter:nil];[library focusSearch];}}
 - (void)about:(id)sender{[NSApp orderFrontStandardAboutPanel:nil];}
-
-
-- (void)refresh:(id)sender {[catalog refresh];}
+- (void)refresh:(id)sender{[catalog refresh];}
 - (void)pauseWatch:(id)sender {
     BOOL resume=catalog.paused;
     [NSUserDefaults.standardUserDefaults setBool:!resume forKey:@"WatchPaused"];
     if(resume)[catalog start];else [catalog stop];
 }
-- (void)updated:(BOOL)ok {
-    if(catalog.project)localRows=ProjectSkills(catalog.project);
-    if(!ok){[self record:@"目录同步失败，保留上次快照"];[self loadLibrary];return;}
-    NSDictionary *rows=ReadJSON(store(@"inventory.json"))[@"rows"];
-    NSArray *allowed=AllowedSkills(rows,ReadJSON(store(@"preferences.json")));
-    knownCount=allowed.count;
-    NSMutableSet *ids=[NSMutableSet setWithArray:[allowed valueForKey:@"id"]];
-    if(knownIDs){
-        NSMutableSet *added=ids.mutableCopy;[added minusSet:knownIDs];
-        if(added.count&&[ReadJSON(store(@"recommendation.json"))[@"notify"] isEqual:@"on"]){
-            UNMutableNotificationContent *c=[UNMutableNotificationContent new];
-            c.title=@"skiiil · 技能库已更新";c.body=[NSString stringWithFormat:@"新增 %ld 项技能",(long)added.count];
-            [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"catalog" content:c trigger:nil] withCompletionHandler:nil];
-        }
-    }
-    knownIDs=ids;[self loadLibrary];
-    [warmer cancelAllOperations];
-    if([mode() isEqual:@"light"]){modelStatus=@"轻量模式 · 已停用";[self loadLibrary];return;}
-    modelStatus=@"正在检查";
-    NSBlockOperation *op=[NSBlockOperation new];__weak NSBlockOperation *weakJob=op;
-    [op addExecutionBlock:^{
-        NSOperation *job=weakJob;if(!job||job.cancelled||[mode() isEqual:@"light"])return;
-        NSDictionary *result=localModel(@{@"warm":@YES},job);
+- (void)probeModelsAsync {
+    if(!core)return;
+    [backend addOperationWithBlock:^{
+        id report=takeFFIJSON(skiiil_probe_models(self->core));
         dispatch_async(dispatch_get_main_queue(),^{
-            if(job.cancelled)return;
-            self->modelStatus=[result[@"ready"] boolValue]?@"本机向量索引就绪":@"使用系统语义或规则";
+            if([report isKindOfClass:NSDictionary.class]){
+                self->modelStatus=report[@"summary"]?:@"内置规则 + BM25";
+            }
             [self loadLibrary];
         });
     }];
-    [warmer addOperation:op];
 }
-- (void)setupCatalog{
-    catalog=[Catalog new];catalog.script=resource(@"Center/scripts/assistant.py");
-    catalog.roots=[@[@"~/.codex/skills",@"~/.agents/skills",@"~/.codex/plugins/cache",@"~/.codex/config.toml"] valueForKey:@"stringByExpandingTildeInPath"];
+- (void)setupCatalog {
+    catalog=[Catalog new];
+    catalog.roots=[@[
+        @"~/.codex/skills",
+        @"~/.agents/skills",
+        @"~/.codex/plugins/cache",
+        @"~/.codex/config.toml",
+        @"~/.gemini/config/skills",
+        @"~/.gemini/config/plugins",
+        @"~/.claude/skills",
+        @"~/.claude/commands",
+        @"~/.workbuddy/skills",
+        @"~/.codebuddy/skills"
+    ] valueForKey:@"stringByExpandingTildeInPath"];
     __weak App *weak=self;
+    catalog.onCustomSync=^(void (^done)(BOOL)){
+        App *strong=weak;
+        if(!strong||!strong->core){done(NO);return;}
+        [strong->backend addOperationWithBlock:^{
+            id counts=takeFFIJSON(skiiil_sync_all_hosts(strong->core));
+            BOOL ok=[counts isKindOfClass:NSDictionary.class];
+            NSUInteger total=0;
+            if(ok){
+                for(NSNumber *v in [(NSDictionary *)counts allValues])total+=v.unsignedIntegerValue;
+            }
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(ok){
+                    strong->hostCounts=counts;
+                    strong->knownCount=total;
+                }
+                done(ok);
+            });
+        }];
+    };
     catalog.onStatus=^(NSString *state){[weak loadLibrary];};
-    catalog.onUpdate=^(BOOL ok){[weak updated:ok];};
-    NSArray *existing=AllowedSkills(ReadJSON(store(@"inventory.json"))[@"rows"],ReadJSON(store(@"preferences.json")));
-    knownCount=existing.count;
-    if(knownCount)knownIDs=[NSSet setWithArray:[existing valueForKey:@"id"]];
+    catalog.onUpdate=^(BOOL ok){
+        App *strong=weak;if(!strong)return;
+        if(strong->catalog.project)strong->localRows=ProjectSkills(strong->catalog.project);
+        if(!ok)[strong record:@"目录同步异常，保留上次快照"];
+        [strong probeModelsAsync];
+        [strong loadLibrary];
+    };
     if([NSUserDefaults.standardUserDefaults boolForKey:@"WatchPaused"])[catalog stop];
     else [catalog start];
 }
-
-- (void)menuNeedsUpdate:(NSMenu *)menu{
+- (void)menuNeedsUpdate:(NSMenu *)menu {
     [menu removeAllItems];
-    NSString *label=!trusted()?@"等待辅助功能授权":paused?@"已暂停":editor?@"已连接输入框":@"等待 Codex 输入";
-    [menu addItemWithTitle:[@"skiiil  ·  " stringByAppendingString:label] action:nil keyEquivalent:@""];
+    NSString *label=!trusted()?@"等待辅助功能授权":paused?@"已暂停":
+        (editor&&activeHost)?[NSString stringWithFormat:@"已连接 %@ 主输入框",[self currentHostName]]:
+        @"混合监听中 · 等待白名单主输入框";
+    [menu addItemWithTitle:[@"skiiil 0.5  ·  " stringByAppendingString:label] action:nil keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
     if(!trusted())[menu addItemWithTitle:@"打开辅助功能设置…" action:@selector(authorize:) keyEquivalent:@""];
-    [menu addItemWithTitle:[NSString stringWithFormat:@"技能%@ · %ld 项可推荐",catalog.state?:@"初始化",(long)knownCount] action:nil keyEquivalent:@""];
+    [menu addItemWithTitle:[NSString stringWithFormat:@"技能%@ · %@",catalog.state?:@"初始化",[self hostCountSummary]] action:nil keyEquivalent:@""];
     if(lastConflict)[menu addItemWithTitle:@"快捷键冲突 · 请在设置中更换" action:nil keyEquivalent:@""];
     [menu addItemWithTitle:@"技能库" action:@selector(openCenter:) keyEquivalent:@"o"];
     NSString *hint=@{@"option":@"⌥ Space",@"control":@"⌃ ⌥ Space",@"shift":@"⇧ ⌥ Space",@"off":@""}[configuration[@"shortcut"]?:@"option"];
     [menu addItemWithTitle:[@"快速搜索    " stringByAppendingString:hint?:@""] action:@selector(quick:) keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:paused?@"恢复推荐":@"暂停推荐" action:@selector(toggle:) keyEquivalent:@"p"];
-    [menu addItemWithTitle:@"刷新技能目录" action:@selector(refresh:) keyEquivalent:@"r"];
+    [menu addItemWithTitle:@"刷新全部宿主技能目录" action:@selector(refresh:) keyEquivalent:@"r"];
+    [menu addItemWithTitle:@"运行诊断…" action:@selector(openDiagnostics:) keyEquivalent:@""];
     [menu addItemWithTitle:@"设置…" action:@selector(settings:) keyEquivalent:@","];
     [menu addItemWithTitle:@"关于 skiiil" action:@selector(about:) keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"退出 skiiil" action:@selector(terminate:) keyEquivalent:@"q"];
     for(NSMenuItem *m in menu.itemArray)if(m.action&&m.action!=@selector(terminate:))m.target=self;
 }
-- (void)applicationDidFinishLaunching:(NSNotification *)n{
+- (void)openDiagnostics:(id)sender{[self showLibrary:@"运行诊断"];}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
     paused=[NSUserDefaults.standardUserDefaults boolForKey:@"Paused"];
     keys=[NSUserDefaults.standardUserDefaults boolForKey:@"Hotkeys"];
     status=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    needsPermission=trusted(); // Force the initial icon update on the first tick.
+    needsPermission=trusted();
     NSMenu *menu=[NSMenu new];menu.delegate=self;status.menu=menu;
     panel=[SuggestionPanel new];__weak App *weak=self;panel.choose=^(NSInteger i){[weak pick:i];};
     palette=[Palette new];bubble=[Capsule new];
-    bubble.action=^{[weak bubbleClick];};
     palette.search=^(NSString *q){[weak searchFor:q];};
     palette.closed=^{[weak closeSearch];};
     palette.accept=^(NSArray *items,BOOL hold){[weak acceptSearch:items hold:hold];};
-    mouseMonitor=[NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown|NSEventMaskRightMouseDown|NSEventMaskLeftMouseUp handler:^(NSEvent *event){[weak mouse:event];}];
     queue=[NSOperationQueue new];queue.maxConcurrentOperationCount=1;
-    examples=ReadJSON(resource(@"Center/assets/examples.json"));
     backend=[NSOperationQueue new];backend.maxConcurrentOperationCount=1;
+
+    NSString *homePath=NSHomeDirectory();
+    NSString *statePath=[@"~/.codex/command-assistant" stringByExpandingTildeInPath];
+    NSString *assetsPath=resource(@"Center/assets");
+    core=skiiil_engine_new(homePath.UTF8String,statePath.UTF8String,assetsPath.UTF8String);
+
     configuration=ReadJSON(store(@"recommendation.json"));[self applyAppearance];
-    warmer=[NSOperationQueue new];warmer.maxConcurrentOperationCount=1;
-    aliases=ReadJSON(resource(@"Center/assets/intents.json"));
     EventTypeSpec type={kEventClassKeyboard,kEventHotKeyPressed};
     InstallApplicationEventHandler(hot,1,&type,(__bridge void*)self,&handler);
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(activation:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
@@ -995,7 +902,10 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     }
     [self tick];
 }
-- (void)applicationWillTerminate:(NSNotification *)note{[catalog stop];[warmer cancelAllOperations];if(mouseMonitor)[NSEvent removeMonitor:mouseMonitor];[self detach];}
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [catalog stop];[self detach];
+    if(core){skiiil_engine_free(core);core=NULL;}
+}
 @end
 int main(int argc,const char **argv){
     @autoreleasepool{

@@ -3,8 +3,18 @@ use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use skiiil_core::insertion::InsertionPlan;
 use skiiil_core::session::SessionKey;
 use skiiil_core::{PlanInsertionRequest, RecommendRequest, SkiiilEngine};
+
+#[derive(serde::Deserialize)]
+struct CommitInsertionRequest {
+    host_id: String,
+    window_key: String,
+    plan: InsertionPlan,
+    #[serde(default)]
+    pending_steps: Vec<String>,
+}
 
 pub struct SkiiilHandle {
     engine: Mutex<SkiiilEngine>,
@@ -183,4 +193,74 @@ pub extern "C" fn skiiil_session_clear(
         return false;
     };
     guard.sessions.clear_session(&SessionKey::new(hid, wkey))
+}
+
+#[no_mangle]
+pub extern "C" fn skiiil_get_host_catalog(
+    handle: *mut SkiiilHandle,
+    host_id: *const c_char,
+) -> *mut c_char {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
+        return into_c_json(&serde_json::json!([]));
+    };
+    let hid = cstr_to_str(host_id).unwrap_or("all");
+    let Ok(guard) = h.engine.lock() else {
+        return into_c_json(&serde_json::json!([]));
+    };
+    into_c_json(&guard.get_host_rows(hid))
+}
+
+#[no_mangle]
+pub extern "C" fn skiiil_commit_insertion(
+    handle: *mut SkiiilHandle,
+    request_json: *const c_char,
+) -> bool {
+    let (Some(h), Some(raw)) = (unsafe { handle.as_ref() }, cstr_to_str(request_json)) else {
+        return false;
+    };
+    let Ok(req) = serde_json::from_str::<CommitInsertionRequest>(raw) else {
+        return false;
+    };
+    let Ok(mut guard) = h.engine.lock() else {
+        return false;
+    };
+    guard.commit_insertion(
+        SessionKey::new(req.host_id, req.window_key),
+        &req.plan,
+        req.pending_steps,
+    );
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn skiiil_bind_project(
+    handle: *mut SkiiilHandle,
+    host_id: *const c_char,
+    window_key: *const c_char,
+    project_dir: *const c_char,
+) -> bool {
+    let (Some(h), Some(hid), Some(wkey), Some(dir)) = (
+        unsafe { handle.as_ref() },
+        cstr_to_str(host_id),
+        cstr_to_str(window_key),
+        cstr_to_str(project_dir),
+    ) else {
+        return false;
+    };
+    let Ok(mut guard) = h.engine.lock() else {
+        return false;
+    };
+    guard.bind_project(SessionKey::new(hid, wkey), PathBuf::from(dir))
+}
+
+#[no_mangle]
+pub extern "C" fn skiiil_reload_config(handle: *mut SkiiilHandle) -> bool {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
+        return false;
+    };
+    let Ok(mut guard) = h.engine.lock() else {
+        return false;
+    };
+    guard.reload_state();
+    true
 }

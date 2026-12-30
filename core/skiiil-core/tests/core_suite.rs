@@ -817,3 +817,49 @@ fn windows_no_model_and_local_model_discovery_routing() {
     let empty_cat = scan_host_catalog(claude, tmp.path(), &HashMap::new(), None);
     assert!(empty_cat.rows.is_empty());
 }
+
+/// 6. 回归测试：Antigravity 生态下 brainstorming 讨论护栏命中 & impeccable / ui-ux-pro-max 标题不撞名。
+#[test]
+fn antigravity_brainstorming_discuss_and_distinct_ui_titles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let state = tmp.path().join("state");
+    fs::create_dir_all(home.join(".gemini/config/plugins/superpowers/skills/brainstorming")).unwrap();
+    fs::create_dir_all(home.join(".gemini/config/skills/impeccable")).unwrap();
+    fs::create_dir_all(home.join(".gemini/config/skills/ui-ux-pro-max")).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    fs::write(
+        home.join(".gemini/config/plugins/superpowers/skills/brainstorming/SKILL.md"),
+        "---\nname: brainstorming\ndescription: You MUST use this before any creative work\n---\n",
+    ).unwrap();
+    fs::write(
+        home.join(".gemini/config/skills/impeccable/SKILL.md"),
+        "---\nname: impeccable\ndescription: Frontend interface design review\n---\n",
+    ).unwrap();
+    fs::write(
+        home.join(".gemini/config/skills/ui-ux-pro-max/SKILL.md"),
+        "---\nname: ui-ux-pro-max\ndescription: UI/UX design intelligence\n---\n",
+    ).unwrap();
+
+    let mut engine = SkiiilEngine::new(home, state, assets_dir());
+    engine.hosts.set_enabled("codex", false);
+    engine.sync_all_hosts();
+
+    let rows = engine.get_host_rows("antigravity");
+    let imp_title = &rows.iter().find(|r| r.id == "impeccable").unwrap().title;
+    let ux_title = &rows.iter().find(|r| r.id == "ui-ux-pro-max").unwrap().title;
+    assert_ne!(imp_title, ux_title);
+
+    let discuss = engine.recommend_for(&RecommendRequest {
+        host_id: "antigravity".into(),
+        window_key: "agy-discuss".into(),
+        draft: "先别改代码，先讨论一下需求和架构".into(),
+        trigger: TriggerKind::DraftPause,
+        selection_text: None,
+        byok_api_key: None,
+    });
+    assert!(discuss.hold);
+    assert_eq!(discuss.steps.len(), 1);
+    assert_eq!(discuss.steps[0].id, "superpowers:brainstorming");
+}

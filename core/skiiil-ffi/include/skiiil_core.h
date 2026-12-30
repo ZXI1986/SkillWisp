@@ -46,6 +46,21 @@ bool skiiil_session_clear(SkiiilHandle *handle,
                           const char *host_id,
                           const char *window_key);
 
+/* 读取指定宿主（或 "all"）的隔离技能目录 JSON 数组 */
+char *skiiil_get_host_catalog(SkiiilHandle *handle, const char *host_id);
+
+/* 写入核验通过后提交当前窗口的独立会话状态 */
+bool skiiil_commit_insertion(SkiiilHandle *handle, const char *request_json);
+
+/* 为指定窗口会话绑定显式选中的项目目录 */
+bool skiiil_bind_project(SkiiilHandle *handle,
+                         const char *host_id,
+                         const char *window_key,
+                         const char *project_dir);
+
+/* 热加载 preferences.json / workflows.json / recommendation.json */
+bool skiiil_reload_config(SkiiilHandle *handle);
+
 #ifdef __cplusplus
 }
 #endif

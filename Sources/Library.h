@@ -7,6 +7,7 @@
 @property(copy) NSDictionary *data;
 @property(copy) NSArray *diagnostics;
 @property(copy) void (^command)(NSString *key,NSString *value);
+@property(nonatomic,copy) NSString *activeHostFilter;
 - (void)focusSearch;
 @property(copy) NSString *connection;
 @property(copy) NSString *watch;

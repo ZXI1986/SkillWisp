@@ -8,6 +8,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import re
+SUPPORTED_EXISTING = re.compile(r'^0\.[2-9]\.\d+$')
+SUPPORTED_INSTALL = re.compile(r'^0\.[4-9]\.\d+$')
 
 HOME = Path.home()
 APP = HOME/'Applications/skiiil.app'
@@ -125,7 +128,7 @@ def existing(folder):
 def install(rollback=None):
     os.umask(0o077)
     old = existing(APP.parent)
-    if (old and version(old) not in ('0.2.0', '0.3.0', '0.4.0')):
+    if (old and not SUPPORTED_EXISTING.fullmatch(version(old))):
         raise ValueError('Unsupported existing app')
     source = SOURCE
     if rollback:
@@ -136,7 +139,7 @@ def install(rollback=None):
             raise ValueError("Backup has no app")
     target = APP.parent/source.name
     release = version(source)
-    if release not in (('0.2.0', '0.3.0', '0.4.0') if rollback else ('0.4.0',)):
+    if not (SUPPORTED_EXISTING if rollback else SUPPORTED_INSTALL).fullmatch(release):
         raise ValueError('Unsupported build')
     APP.parent.mkdir(parents=True, exist_ok=True)
     BACKUPS.mkdir(parents=True, exist_ok=True)

@@ -172,7 +172,7 @@ pub fn classify_skill(
         text.clear();
     }
 
-    if let Some([cat, title]) = labels.get(key) {
+    if let Some([cat, title]) = labels.get(key).or_else(|| labels.get(short_name(key))) {
         return (cat.clone(), title.clone(), text, meta.manual);
     }
 

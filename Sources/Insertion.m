@@ -59,6 +59,83 @@ static BOOL selectRange(AXUIElementRef f,CFRange range){
     id ref=CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&range));
     return AXUIElementSetAttributeValue(f,kAXSelectedTextRangeAttribute,(__bridge CFTypeRef)ref)==kAXErrorSuccess;
 }
+static BOOL postUnicodeChunk(pid_t pid, NSString *chunk) {
+    if (!chunk.length || chunk.length > 20) return NO;
+    UniChar units[20];
+    [chunk getCharacters:units range:NSMakeRange(0, chunk.length)];
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+    if (!down || !up) {
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return NO;
+    }
+    CGEventSetFlags(down, 0);
+    CGEventSetFlags(up, 0);
+    CGEventKeyboardSetUnicodeString(down, chunk.length, units);
+    CGEventKeyboardSetUnicodeString(up, chunk.length, units);
+    CGEventPostToPid(pid, down);
+    CGEventPostToPid(pid, up);
+    CFRelease(down);
+    CFRelease(up);
+    return YES;
+}
+BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillValid)(void)) {
+    AXUIElementRef f = (__bridge AXUIElementRef)field;
+    NSString *insert = edit[@"insert"], *prior = edit[@"replace"];
+    NSArray<NSString *> *chunks = edit[@"chunks"];
+    CFRange original, actual;
+    pid_t owner = 0;
+    if (!f || pid <= 0 || AXUIElementGetPid(f, &owner) != kAXErrorSuccess || owner != pid ||
+        !insert || !prior || !stillValid() || !ReadSelectionRange(field, &original)) {
+        return NO;
+    }
+    if ([insert rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+        NSString *old = attribute(f, kAXValueAttribute);
+        if (prior.length || (![old isEqual:@""] && ![old isEqual:@"\n"]) ||
+            ![edit[@"echo"] isEqual:[insert stringByAppendingString:old]] || !stillValid()) {
+            return NO;
+        }
+        return AXUIElementSetAttributeValue(f, kAXValueAttribute, (__bridge CFStringRef)insert) == kAXErrorSuccess;
+    }
+    if (!selectRange(f, CFRangeMake(0, prior.length))) return NO;
+    if (!stillValid() || !ReadSelectionRange(field, &actual) || actual.location != 0 || actual.length != prior.length ||
+        (prior.length && ![prior isEqual:attribute(f, kAXSelectedTextAttribute)])) {
+        if (stillValid()) selectRange(f, original);
+        return NO;
+    }
+    if (!insert.length) {
+        if (!prior.length || !stillValid()) return NO;
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, 51, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, 51, false);
+        BOOL ok = down && up;
+        if (ok) {
+            CGEventSetFlags(down, 0);
+            CGEventSetFlags(up, 0);
+            CGEventPostToPid(pid, down);
+            CGEventPostToPid(pid, up);
+        }
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return ok;
+    }
+    if (![chunks isKindOfClass:NSArray.class] || !chunks.count) {
+        NSMutableArray *fallback = [NSMutableArray new];
+        for (NSUInteger i = 0; i < insert.length;) {
+            NSRange r = [insert rangeOfComposedCharacterSequencesForRange:NSMakeRange(i, MIN(16, insert.length - i))];
+            [fallback addObject:[insert substringWithRange:r]];
+            i = NSMaxRange(r);
+        }
+        chunks = fallback;
+    }
+    for (NSUInteger idx = 0; idx < chunks.count; idx++) {
+        NSString *piece = chunks[idx];
+        if (!stillValid()) return NO;
+        if (!postUnicodeChunk(pid, piece)) return NO;
+        if (idx + 1 < chunks.count) usleep(3000);
+    }
+    return YES;
+}
 BOOL ApplyInsertion(id field,pid_t pid,NSDictionary *edit,BOOL (^stillValid)(void)){
     AXUIElementRef f=(__bridge AXUIElementRef)field;
     NSString *insert=edit[@"insert"],*prior=edit[@"replace"];

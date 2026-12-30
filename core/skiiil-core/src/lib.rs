@@ -245,6 +245,26 @@ impl SkiiilEngine {
         )
     }
 
+    pub fn reload_state(&mut self) {
+        self.prefs = read_json(&self.state_dir.join("preferences.json")).unwrap_or_default();
+        self.flows = read_json(&self.state_dir.join("workflows.json")).unwrap_or_default();
+        self.router.config = load_or_migrate_router_config(&self.state_dir);
+    }
+
+    pub fn get_host_rows(&self, host_id: &str) -> Vec<catalog::SkillRow> {
+        let mut out = Vec::new();
+        if host_id.is_empty() || host_id == "all" {
+            for profile in self.hosts.enabled_hosts() {
+                if let Some(cat) = self.catalogs.get(&profile.id) {
+                    out.extend(cat.rows.values().cloned());
+                }
+            }
+        } else if let Some(cat) = self.catalogs.get(host_id) {
+            out.extend(cat.rows.values().cloned());
+        }
+        out
+    }
+
     /// 写入核验通过后提交该窗口的独立会话状态（不影响其他并行智能体窗口）。
     pub fn commit_insertion(
         &mut self,

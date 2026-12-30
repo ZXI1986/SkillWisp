@@ -170,13 +170,16 @@ fn is_manual_or_suppressed(s: &str) -> bool {
 pub fn reason_for(id: &str, title: &str) -> String {
     match short_name(id).to_lowercase().as_str() {
         "grill-me" => "先用提问厘清目标与限制".into(),
+        "brainstorming" => "先讨论需求、方案与约束，不急着改代码".into(),
+        "writing-plans" => "将明确需求拆解为可执行步骤计划".into(),
         "impeccable" => "检查布局、层次与可读性".into(),
         "ui-ux-pro-max" => "细化视觉风格、配色与字体".into(),
         "make-interfaces-feel-better" => "打磨动效与操作反馈".into(),
         "spreadsheets" => "先整理数字、核算和汇总数据".into(),
         "presentations" => "把结论转成适合展示的页面".into(),
         "imagegen" => "把描述转为图片或图标".into(),
-        "code-review" => "复核改动与遗漏".into(),
+        "code-review" | "requesting-code-review" => "复核改动与遗漏".into(),
+        "systematic-debugging" | "diagnosing-bugs" => "系统化复现故障并定位根因".into(),
         "prototype" => "先验证界面结构和操作路径".into(),
         _ => format!("与「{}」的任务描述相符", title),
     }
@@ -983,13 +986,19 @@ pub fn recommend(
         }
     }
 
-    if hold || scores.get("grill-me").copied().unwrap_or(0) >= 18 {
+    if hold
+        || scores.get("grill-me").copied().unwrap_or(0) >= 18
+        || scores.get("brainstorming").copied().unwrap_or(0) >= 14
+    {
         if scores.contains_key("grill-with-docs") {
             add_step(&mut steps, index.get("grill-with-docs"));
         } else {
             add_step(
                 &mut steps,
-                index.get("grill-me").or_else(|| index.get("grill-with-docs")),
+                index
+                    .get("grill-me")
+                    .or_else(|| index.get("grill-with-docs"))
+                    .or_else(|| index.get("brainstorming")),
             );
         }
     }
@@ -1182,16 +1191,18 @@ pub fn recommend(
         }
     }
 
-    if hold
-        && !steps.is_empty()
-        && !short_name(&steps[0].id).to_lowercase().starts_with("grill-")
-    {
-        return RecommendResult {
-            hold: true,
-            used_selection,
-            tier: used_tier,
-            ..RecommendResult::default()
-        };
+    if hold && !steps.is_empty() {
+        let first_sn = short_name(&steps[0].id).to_lowercase();
+        let allowed_discuss_lead =
+            first_sn.starts_with("grill-") || first_sn == "brainstorming";
+        if !allowed_discuss_lead {
+            return RecommendResult {
+                hold: true,
+                used_selection,
+                tier: used_tier,
+                ..RecommendResult::default()
+            };
+        }
     }
     if !hold && steps.len() == 1 && !explicit_flow && just_test_re.is_match(&all) {
         return RecommendResult::default();

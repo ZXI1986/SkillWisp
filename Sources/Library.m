@@ -97,7 +97,7 @@ static NSColor *inkFor(NSArray *style){
     NSSearchField *search;
     NSArray *pool,*filtered,*navigation,*navSymbols;
     NSMutableOrderedSet *stars,*batch;
-    NSString *page,*category,*detail;
+    NSString *page,*category,*detail,*hostFilter,*lastRenderedPage;
     NSVisualEffectView *glass;
     CGFloat width,height;
 }
@@ -119,7 +119,7 @@ static NSColor *inkFor(NSArray *style){
         search.delegate=self;search.sendsSearchStringImmediately=YES;
         navigation=@[@"技能库",@"我的收藏",@"工作流",@"最近使用",@"最近新增",@"使用统计",@"技能体检",@"运行诊断",@"设置"];
         navSymbols=@[@"square.grid.2x2",@"star",@"arrow.triangle.branch",@"clock",@"sparkles",@"chart.bar",@"stethoscope",@"waveform.path.ecg",@"gearshape"];
-        page=@"技能库";category=@"全部";pool=@[];stars=[NSMutableOrderedSet new];batch=[NSMutableOrderedSet new];
+        page=@"技能库";category=@"全部";hostFilter=@"all";pool=@[];stars=[NSMutableOrderedSet new];batch=[NSMutableOrderedSet new];
         [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(resize:) name:NSWindowDidResizeNotification object:win];
     }return self;
 }
@@ -169,6 +169,8 @@ static NSColor *inkFor(NSArray *style){
     caption(sidebar,_watch?:@"等待同步",NSMakeRect(41,height-36,145,21),12,NSFontWeightMedium,muted());
 }
 - (void)render{
+    NSPoint savedPos=scroll&&[lastRenderedPage isEqual:page]?scroll.contentView.bounds.origin:NSZeroPoint;
+    lastRenderedPage=page;
     height=root.bounds.size.height;width=root.bounds.size.width-214;
     glass.frame=NSMakeRect(0,0,214,height);sidebar.frame=glass.bounds;
     main.frame=NSMakeRect(214,0,width,height);
@@ -186,21 +188,34 @@ static NSColor *inkFor(NSArray *style){
         scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,68,width,height-68)];
         scroll.drawsBackground=NO;scroll.hasVerticalScroller=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;
         document=[[Canvas alloc]initWithFrame:scroll.bounds];scroll.documentView=document;[main addSubview:scroll];
-        [self drawPage];return;
+        [self drawPage];
+        if(savedPos.y>0){[scroll.contentView scrollToPoint:savedPos];[scroll reflectScrolledClipView:scroll.contentView];}
+        return;
+    }
+    CGFloat hx=30;
+    for(NSArray *pair in @[@[@"all",@"全部宿主"],@[@"codex",@"Codex"],@[@"antigravity",@"Antigravity"],@[@"claude",@"Claude"],@[@"workbuddy",@"WorkBuddy"]]){
+        NSString *hid=pair[0],*label=pair[1];
+        CGFloat hw=MAX(56,label.length*10+20);
+        BOOL active=[hostFilter isEqual:hid];
+        Canvas *chip=box(main,NSMakeRect(hx,66,hw,24),active?[accent() colorWithAlphaComponent:.16]:nil,12);
+        caption(chip,label,NSMakeRect(0,3,hw,18),12,active?NSFontWeightSemibold:NSFontWeightRegular,active?accent():muted()).alignment=NSTextAlignmentCenter;
+        [self hit:chip at:chip.bounds key:hid title:label action:@selector(selectHost:)];
+        hx+=hw+4;
     }
     CGFloat x=30;
     for(NSString *name in @[@"全部",@"需求与调研",@"产品与界面",@"工程交付",@"办公",@"其他"]){
         CGFloat w=name.length*13+26;
         BOOL active=[category isEqual:name];
-        Canvas *chip=box(main,NSMakeRect(x,79,w,29),active?accent():nil,14.5);
-        caption(chip,name,NSMakeRect(0,5,w,20),13,NSFontWeightMedium,active?tone(0xFFFFFF,0x1A2135):muted()).alignment=NSTextAlignmentCenter;
+        Canvas *chip=box(main,NSMakeRect(x,96,w,28),active?accent():nil,14);
+        caption(chip,name,NSMakeRect(0,4,w,20),13,NSFontWeightMedium,active?tone(0xFFFFFF,0x1A2135):muted()).alignment=NSTextAlignmentCenter;
         [self hit:chip at:chip.bounds key:name title:name action:@selector(filter:)];
         x+=w+3;
     }
-    scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,126,width,height-126-(batch.count?58:0))];
+    scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,136,width,height-136-(batch.count?58:0))];
     scroll.drawsBackground=NO;scroll.hasVerticalScroller=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;
     document=[[Canvas alloc]initWithFrame:scroll.bounds];scroll.documentView=document;[main addSubview:scroll];
     [self results];
+    if(savedPos.y>0){[scroll.contentView scrollToPoint:savedPos];[scroll reflectScrolledClipView:scroll.contentView];}
     if(batch.count){
         caption(main,[NSString stringWithFormat:@"已选 %ld 项",(long)batch.count],NSMakeRect(32,height-40,180,26),14,NSFontWeightSemibold,accent());
         NSButton *b=[NSButton buttonWithTitle:@"加入草稿" target:self action:@selector(submit:)];
@@ -208,15 +223,21 @@ static NSColor *inkFor(NSArray *style){
         [self hit:main at:NSMakeRect(135,height-45,60,30) key:@"" title:@"清空" action:@selector(clearBatch:)].title=@"清空";
     }
 }
+- (void)selectHost:(Action *)sender{hostFilter=sender.identifierKey?:@"all";[self render];}
+- (void)setActiveHostFilter:(NSString *)filter{_activeHostFilter=[filter copy];if(filter.length)hostFilter=filter;}
 - (void)refresh:(id)sender{if(_reloadCatalog)_reloadCatalog();}
 - (void)filter:(Action *)sender{category=sender.identifierKey;[self render];}
 - (void)controlTextDidChange:(NSNotification *)n{if(detail){detail=nil;[self render];}else [self results];}
 - (void)results{
     NSString *q=search.stringValue.lowercaseString;
-    if([q hasPrefix:@"$"])q=[q substringFromIndex:1];
+    if([q hasPrefix:@"$"]||[q hasPrefix:@"/"])q=[q substringFromIndex:1];
     NSMutableArray *rows=[NSMutableArray array];
     for(NSDictionary *r in pool){
         NSString *k=r[@"id"];
+        if(hostFilter.length&&![hostFilter isEqual:@"all"]){
+            NSString *rh=r[@"host_id"]?:@"codex";
+            if(![rh isEqual:hostFilter])continue;
+        }
         if([page isEqual:@"我的收藏"]&&![stars containsObject:k])continue;
         if([page isEqual:@"最近使用"]&&![_recent containsObject:k])continue;
         if([page isEqual:@"最近新增"]&&![r[@"new"] boolValue])continue;
@@ -225,7 +246,7 @@ static NSColor *inkFor(NSArray *style){
                 if([@[@"需求与调研",@"产品与界面",@"工程交付",@"办公"] containsObject:r[@"cat"]])continue;
             }else if(![category isEqual:r[@"cat"]])continue;
         }
-        NSString *words=[NSString stringWithFormat:@"%@ %@ %@ %@",k,r[@"title"],r[@"desc"]?:@"",style(k)[2]];
+        NSString *words=[NSString stringWithFormat:@"%@ %@ %@ %@ %@",k,r[@"title"],r[@"desc"]?:@"",r[@"host_id"]?:@"",style(k)[2]];
         if(q.length&&![words.lowercaseString containsString:q])continue;
         [rows addObject:r];
     }
@@ -253,10 +274,11 @@ static NSColor *inkFor(NSArray *style){
     glyph(badge,look[0],NSMakeRect(7,7,28,28),20,tint);
     caption(card,row[@"title"],NSMakeRect(72,16,w-122,24),16,NSFontWeightSemibold,nil);
     caption(card,[row[@"ambiguous"] boolValue]?key:ShortName(key),NSMakeRect(72,41,w-110,18),12,NSFontWeightRegular,muted());
-    NSString *desc=[look[2] length]?look[2]:row[@"desc"];
+    NSString *desc=[row[@"desc"] length]?row[@"desc"]:look[2];
     NSTextField *d=caption(card,desc.length?desc:Reason(row),NSMakeRect(18,74,w-36,38),13,NSFontWeightRegular,muted());
     d.maximumNumberOfLines=2;d.cell.wraps=YES;d.cell.truncatesLastVisibleLine=YES;
-    caption(card,row[@"cat"]?:@"其他",NSMakeRect(18,125,w-125,21),12,NSFontWeightMedium,muted());
+    NSString *hostTag=row[@"host_id"]?[NSString stringWithFormat:@"%@ · %@",row[@"cat"]?:@"其他",row[@"host_id"]]:(row[@"cat"]?:@"其他");
+    caption(card,hostTag,NSMakeRect(18,125,w-125,21),12,NSFontWeightMedium,muted());
     Action *body=[self hit:card at:card.bounds key:key title:row[@"title"] action:@selector(detail:)];
     body.menu=[self menuFor:row];
     if([row[@"new"] boolValue])caption(card,@"NEW",NSMakeRect(w-89,22,42,18),10,NSFontWeightBold,accent());
@@ -291,9 +313,9 @@ static NSColor *inkFor(NSArray *style){
     glyph(badge,look[0],NSMakeRect(10,10,38,38),27,tint);
     caption(surface,r[@"title"],NSMakeRect(100,30,width-210,34),21,NSFontWeightSemibold,nil);
     caption(surface,[@"$" stringByAppendingString:ShortName(detail)],NSMakeRect(100,61,width-210,21),14,NSFontWeightRegular,muted());
-    NSTextField *d=caption(surface,[look[2] length]?look[2]:r[@"desc"],NSMakeRect(25,114,width-110,72),15,NSFontWeightRegular,muted());
+    NSTextField *d=caption(surface,[r[@"desc"] length]?r[@"desc"]:look[2],NSMakeRect(25,114,width-110,72),15,NSFontWeightRegular,muted());
     d.cell.wraps=YES;d.maximumNumberOfLines=3;
-    caption(surface,[NSString stringWithFormat:@"来源    %@       ·       %@",r[@"source"]?:@"本机",r[@"status"]?:@"待确认"],NSMakeRect(25,201,width-130,27),13,NSFontWeightRegular,muted());
+    caption(surface,[NSString stringWithFormat:@"宿主    %@       ·       来源    %@       ·       %@",r[@"host_id"]?:@"codex",r[@"source"]?:@"本机",r[@"status"]?:@"待确认"],NSMakeRect(25,201,width-130,27),13,NSFontWeightRegular,muted());
     Canvas *use=box(surface,NSMakeRect(25,253,132,42),accent(),21);
     caption(use,@"＋ 加入草稿",NSMakeRect(0,10,132,23),15,NSFontWeightSemibold,tone(0xFFFFFF,0x171B28)).alignment=NSTextAlignmentCenter;
     [self hit:use at:use.bounds key:detail title:@"加入草稿" action:@selector(use:)].enabled=!r[@"usable"]||[r[@"usable"] boolValue];
