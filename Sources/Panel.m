@@ -64,7 +64,7 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
     generation++;BOOL first=!showing;showing=YES;self.ignoresMouseEvents=NO;
     BOOL flow=rows.count>1;
     BOOL narrow=flow&&(_expanded||a.size.width<510);
-    NSUInteger visible=MIN(rows.count,_expanded?6:3);
+    NSUInteger visible=MIN(rows.count,_expanded?6:(_limit?:3));
     CGFloat width=MIN(a.size.width-8,narrow?394:MAX(324,visible*190+20));
     CGFloat height=36+48*(narrow?visible:1)+(flow?36:0);
     target=[self desired:a size:NSMakeSize(width,height)];
@@ -95,12 +95,12 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
         more.title=_expanded?@"收起步骤 ↑":@"查看步骤 ↓";more.font=[NSFont systemFontOfSize:12];
         [body addSubview:more];
         Tile *apply=[self button:NSMakeRect(width-126,6,113,27) tag:-2];
-        apply.title=_discussion?@"加入讨论计划":@"采纳完整流程";
+        apply.title=_batch.count?[NSString stringWithFormat:@"加入 %ld 项",(long)_batch.count]:_discussion?@"加入讨论计划":@"采纳完整流程";
         apply.font=[NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         apply.contentTintColor=NSColor.controlAccentColor;
         apply.layer.backgroundColor=[NSColor.controlAccentColor colorWithAlphaComponent:.10].CGColor;
         [body addSubview:apply];
-        if(width>350)[body addSubview:text(_discussion?@"后续等待确认":@"点选单步可单独使用",NSMakeRect(104,11,width-233,16),11,NO)];
+        if(width>350)[body addSubview:text(_discussion?@"后续等待确认":@"按住 ⇧ 多选",NSMakeRect(104,11,width-233,16),11,NO)];
     }
     Tile *close=[self button:NSMakeRect(width-35,height-30,24,24) tag:-1];
     close.image=[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"收起"];close.contentTintColor=NSColor.secondaryLabelColor;[body addSubview:close];
@@ -113,7 +113,7 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
         NSImageView *ic=[NSImageView imageViewWithImage:sym];ic.frame=NSMakeRect(x+10,y+13,19,19);
         ic.contentTintColor=@[NSColor.systemTealColor,NSColor.systemIndigoColor,NSColor.systemOrangeColor][i%3];
         if(flow){
-            NSTextField *num=text([NSString stringWithFormat:@"%02ld",(long)i+1],NSMakeRect(x+7,y+13,27,19),12,YES);
+            NSTextField *num=text([_batch containsObject:key]?@"✓":[NSString stringWithFormat:@"%02ld",(long)i+1],NSMakeRect(x+7,y+13,27,19),12,YES);
             num.textColor=i==0?NSColor.controlAccentColor:NSColor.secondaryLabelColor;
             [body addSubview:num];
         }else [body addSubview:ic];
@@ -123,7 +123,7 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
         if(_discussion&&i>0){b.enabled=NO;b.toolTip=@"当前只讨论需求，确认后再开始后续步骤";}
         [body addSubview:b positioned:NSWindowAbove relativeTo:nil];
     }
-    BOOL reduce=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    BOOL reduce=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion||[NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"];
     [self setFrame:first&&!reduce?NSOffsetRect(target,0,-6):target display:YES];
     if(first)self.alphaValue=0;[self orderFrontRegardless];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){
@@ -138,7 +138,7 @@ static NSTextField *text(NSString *value, NSRect rect, CGFloat size, BOOL strong
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){
         c.duration=.17;c.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [self.animator setAlphaValue:0];
-        if(!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
+        if(!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion&&![NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"])
             [self.animator setFrame:NSOffsetRect(self->target,0,-4) display:YES];
     } completionHandler:^{if(token==self->generation)[self orderOut:nil];}];
 }

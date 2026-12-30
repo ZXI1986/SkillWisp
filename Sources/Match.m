@@ -44,7 +44,7 @@ NSArray *AllowedSkills(NSDictionary *rows,NSDictionary *prefs){
     for(NSString *key in [rows.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSDictionary *r=rows[key];
         if(![r isKindOfClass:NSDictionary.class]||![r[@"kind"] isEqual:@"技能"]||
-           ![@[@"已注册",@"手动调用",@"本地文件"] containsObject:r[@"status"]]||
+           ![@[@"已注册",@"手动调用"] containsObject:r[@"status"]]||
            [prefs[@"rules"][key] isEqual:@"mute"]||!has(key,@"^[a-z0-9_.:+-]{1,140}$"))continue;
         NSString *name=ShortName(key).lowercaseString;
         if([@[@"command-assistant",@"grilling"] containsObject:name])continue;

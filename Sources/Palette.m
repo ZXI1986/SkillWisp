@@ -36,7 +36,7 @@ static NSView *surface(NSPanel *p,CGFloat radius){
 }
 static void appear(NSPanel *p,NSRect r){
     BOOL first=!p.visible;
-    BOOL move=first&&!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    BOOL move=first&&!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion&&![NSUserDefaults.standardUserDefaults boolForKey:@"ReduceMotion"];
     [p setFrame:move?NSOffsetRect(r,0,-4):r display:YES];
     if(first)p.alphaValue=0;
     [p orderFrontRegardless];
@@ -84,6 +84,8 @@ static NSTextField *label(NSView *body,NSRect frame,CGFloat size){
     NSTextField *headline,*footer;
     NSArray *pool,*favorites,*recent,*buttons,*titles,*subtitles,*badges,*items;
     NSDictionary *plan;
+    NSMutableArray *batch;
+    BOOL batchHold;
     NSString *hint;
     BOOL copyOnly;
     NSInteger cursor;
@@ -123,11 +125,13 @@ static NSTextField *label(NSView *body,NSRect frame,CGFloat size){
         t.stringValue=steps.count>1?@"采纳完整流程":r[@"title"];
         k.stringValue=steps.count>1?[NSString stringWithFormat:@"%lu 步",(unsigned long)steps.count]:Instruction(@[r],NO);
         s.stringValue=steps.count>1?[[steps valueForKey:@"title"] componentsJoinedByString:@" → "]:items[i][@"reason"];
+        if(steps.count==1&&([_inDraft containsObject:r[@"id"]]||[[batch valueForKey:@"id"] containsObject:r[@"id"]]))
+            t.stringValue=[@"✓  " stringByAppendingString:t.stringValue];
         b.toolTip=r[@"id"];
         b.layer.backgroundColor=[NSColor.controlAccentColor colorWithAlphaComponent:cursor==i?.14:0].CGColor;
         [b setAccessibilityLabel:[NSString stringWithFormat:@"%@ %@",t.stringValue,k.stringValue]];
     }
-    footer.stringValue=items.count?(copyOnly?@"↑ ↓  选择       ↩  仅复制提示词       esc  关闭":@"↑ ↓  选择       ↩  加入草稿       esc  关闭"):@"没有匹配结果，试试技能名或换个说法";
+    footer.stringValue=batch.count?[NSString stringWithFormat:@"已选 %ld 项      ↩ 加入草稿      esc 取消",(long)batch.count]:items.count?(copyOnly?@"↑ ↓  选择       ↩  仅复制提示词       esc  关闭":@"↑ ↓  选择       ↩  加入草稿       esc  关闭"):@"没有匹配结果，试试技能名或换个说法";
 }
 - (void)render{
     NSString *q=[field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
@@ -154,6 +158,7 @@ static NSTextField *label(NSView *body,NSRect frame,CGFloat size){
     items=out;cursor=0;[self paint];
 }
 - (void)openAt:(NSRect)anchor rows:(NSArray *)rows favorites:(NSArray *)stars recent:(NSArray *)latest note:(NSString *)note{
+    batch=[NSMutableArray new];batchHold=NO;
     finishing=NO;interacted=NO;field.stringValue=@"";plan=nil;hint=note;
     copyOnly=[note containsString:@"复制"]||[note containsString:@"不可读"]||[note containsString:@"无法读取"];
     pool=rows;favorites=stars;recent=latest;[self render];
@@ -168,8 +173,24 @@ static NSTextField *label(NSView *body,NSRect frame,CGFloat size){
     interacted=NO;plan=nil;[self render];
     if(_search)_search([(NSTextView *)field.currentEditor hasMarkedText]?@"":field.stringValue);
 }
-- (void)clicked:(NSButton *)sender{cursor=sender.tag;[self submit];}
+- (void)clicked:(NSButton *)sender{
+    cursor=sender.tag;
+    if(cursor<0||cursor>=(NSInteger)items.count)return;
+    NSDictionary *row=items[cursor];
+    if((NSEvent.modifierFlags&NSEventModifierFlagShift)&&[row[@"steps"] count]==1){
+        NSDictionary *skill=[row[@"steps"] firstObject];
+        NSUInteger n=[[batch valueForKey:@"id"] indexOfObject:skill[@"id"]];
+        if(n==NSNotFound)[batch addObject:skill];else [batch removeObjectAtIndex:n];
+        batchHold=batch.count&&(batchHold||[row[@"hold"] boolValue]);
+        interacted=YES;[self paint];return;
+    }
+    [self submit];
+}
 - (void)submit{
+    if(batch.count){
+        NSArray *steps=batch.copy;BOOL hold=batchHold;
+        [self finish];if(_accept)_accept(steps,hold);return;
+    }
     if(cursor<0||cursor>=(NSInteger)items.count){NSBeep();return;}
     NSDictionary *item=items[cursor];[self finish];
     if(_accept)_accept(item[@"steps"],[item[@"hold"] boolValue]);

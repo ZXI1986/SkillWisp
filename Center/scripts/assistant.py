@@ -90,6 +90,36 @@ def signature():
   try:h.update(str((f,f.stat().st_mtime_ns)).encode())
   except OSError:continue
  return h.hexdigest()
+def describe(key,path,description):
+ # Read bounded front matter only. Never import or execute installed skills.
+ with path.open('rb') as f:head=f.read(8192).decode('utf-8','ignore').split('---\n',2)
+ meta=head[1] if len(head)>1 else ''
+ def field(name):
+  match=re.search(r'(?m)^'+name+r':\s*([^\n]+)',meta)
+  return match[1].strip().strip('"\'') if match else ''
+ text=' '.join(str(description or field('description')).split())[:320]
+ if re.search(r'(?i)authorization:|secret\s*[:=]|password|private key|api[_-]?key|gh[pousr]_|sk-[a-z0-9_-]{12,}|密码|私钥|验证码',text):
+  text=''
+ label=LABELS.get(key)
+ manual=bool(re.search(r'(?m)^(?:disable-model-invocation:\s*true|allow_implicit_invocation:\s*false)',meta))
+ if label:return label[0],label[1],text,manual
+ title=field('display_name') or key.split(':')[-1]
+ category='其他技能'
+ for terms,cat,name in [
+   ('invoice|发票|报销','办公','发票与报销'),('spreadsheet|excel|表格','办公','表格处理'),
+   ('presentation|slides|演示文稿','办公','演示文稿'),('translat|翻译','办公','语言翻译'),
+   ('transcri|会议纪要|转录','办公','语音转写'),('pdf','办公','PDF 处理'),
+   ('image|illustrat|图像|插画','产品与界面','图像处理'),('design|设计','产品与界面','界面设计'),
+   ('test|测试','工程交付','软件测试'),('debug|诊断','工程交付','故障诊断'),
+   ('code review|代码审查','工程交付','代码审查'),('research|调研','需求与调研','资料调研')]:
+  if re.search(terms,text.lower()):
+   category=cat
+   if not field('display_name'):title=name
+   break
+ if title==key.split(':')[-1] and re.search('[一-龥]',text):
+  title=re.split('[，。！？；]',text)[0][:16] or title
+ return category,title[:64],text,manual
+
 def scan():
  rows={}; groups={}
  config=(ROOT/'config.toml').read_text() if (ROOT/'config.toml').is_file() else ''
@@ -100,10 +130,7 @@ def scan():
   if not VALID.fullmatch(k) or not f.is_file() or s.get('scope')=='repo':continue
   group=k.split(':')[0] if ':' in k else '本机'
   if s['enabled']:groups.setdefault(group,set()).add(k)
-  cat,title=LABELS.get(k,['其他技能',k.split(':')[-1]])
-  head=f.read_text(errors='ignore')[:3000].split('---\n',2)
-  manual=bool(re.search(r'(?m)^(?:disable-model-invocation:\s*true|allow_implicit_invocation:\s*false)',head[1] if len(head)>1 else ''))
-  desc='' if k in LABELS else (s.get('description') or '')[:120]
+  cat,title,desc,manual=describe(k,f,s.get('description'))
   status='手动调用' if manual and s['enabled'] else '已注册' if s['enabled'] else '已停用'
   insert(k,cat,title,'本地文件' if s.get('scope')=='local_file' else status,group,manual=manual,desc=desc)
  # Extra desktop-only entries are marked separately, never inferred as callable.
@@ -237,6 +264,13 @@ OPTIONS={
  'local7B':('ask','allow','deny'),
  'sensitivity':('balanced','quiet','active'),
  'shortcut':('option','shift','control','off'),
+ 'delay':('600','400','900','1200'),
+ 'limit':('3','2','1'),
+ 'theme':('system','light','dark'),
+ 'glass':('on','off'),
+ 'reduce':('off','on'),
+ 'notify':('off','on'),
+ 'keepOpen':('off','on'),
 }
 def settings():
  raw=read('recommendation.json',{})
@@ -317,10 +351,10 @@ def serve():
  with http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as srv:
   srv.timeout=2;srv.keys={};srv.last=time.monotonic();srv.stale=False
   srv.addr='127.0.0.1:'+str(srv.server_port)
-  save('skillwisp-v3.json',dict(url='http://'+srv.addr+'/',pid=os.getpid()))
+  save('skiiil-web-v4.json',dict(url='http://'+srv.addr+'/',pid=os.getpid()))
   while time.monotonic()-srv.last<1200:srv.handle_request()
 def running():
- info=read('skillwisp-v3.json',{});url=info.get('url','')
+ info=read('skiiil-web-v4.json',{});url=info.get('url','')
  if not re.fullmatch('http://127[.]0[.]0[.]1:[0-9]{1,5}/',url):return
  try:
   with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url+'ping',timeout=0.5) as res:
@@ -343,6 +377,28 @@ def main(args):
  cmd,*ids=args or ['list']
  if cmd=='migrate' and ids in (['upgrade'],['new']):return migrate(ids==['upgrade'])
  if cmd=='setting':return set_option(ids)
+ if cmd=='sync':
+  inv=refresh(True)
+  if inv['stale'] or inv['local_only']:raise RuntimeError('目录待核实')
+  return
+ if cmd=='native':
+  inv=read('inventory.json')
+  if not inv:return
+  data=snapshot(inv)
+  flows=[]
+  for name,steps in read('workflows.json',FLOWS):
+   keys=[]
+   for k in steps.split():
+    try:keys.append(resolve(inv['rows'],k))
+    except ValueError:keys.append(k)
+   if keys:flows.append([name,keys])
+  flows.extend(['收藏组合',keys] for keys in prefs()['stars'] if len(keys)>1 and all(keys!=x[1] for x in flows))
+  data['flows']=flows
+  print(json.dumps(data,ensure_ascii=False));return
+ if cmd=='open':
+  app=HOME/'Applications/skiiil.app'
+  if (app/'Contents/MacOS/skiiil').is_file():
+   subprocess.run(['/usr/bin/open',str(app),'--args','--library'],check=True);return
  if cmd=='serve':return serve()
  if cmd in ('open','start'):
   url=start()

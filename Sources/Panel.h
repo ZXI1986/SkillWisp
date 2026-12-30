@@ -1,6 +1,8 @@
 #import <Cocoa/Cocoa.h>
 @interface SuggestionPanel : NSPanel
 @property BOOL expanded;
+@property NSInteger limit;
+@property(copy) NSArray *batch;
 @property BOOL discussion;
 @property(copy) NSString *source;
 @property(copy) void (^choose)(NSInteger index);

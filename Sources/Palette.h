@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 
 @interface Palette : NSPanel <NSSearchFieldDelegate, NSWindowDelegate>
+@property(copy) NSArray *inDraft;
 @property(copy) void (^search)(NSString *query);
 @property(copy) void (^accept)(NSArray *steps, BOOL hold);
 @property(copy) void (^closed)(void);
@@ -15,4 +16,3 @@
 - (void)dismiss;
 @end
 BOOL Hovering(NSWindow *window);
-

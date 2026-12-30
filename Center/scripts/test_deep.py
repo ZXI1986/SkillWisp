@@ -45,7 +45,7 @@ class LocalOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(assistant,'STATE',Path(d)):
             assistant.migrate(False)
             self.assertEqual(assistant.settings(),{'mode':'smart','local7B':'allow',
-                            'sensitivity':'balanced','shortcut':'option'})
+                            'sensitivity':'balanced','shortcut':'option','notify':'off','keepOpen':'off','delay':'600','limit':'3','theme':'system','glass':'on','reduce':'off'})
             assistant.set_option(['local7B','deny'])
             assistant.migrate(True)
             self.assertEqual(assistant.settings()['local7B'],'deny')

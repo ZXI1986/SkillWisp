@@ -43,24 +43,60 @@ def encode(texts, timeout):
     return vectors
 
 
+def samples():
+    examples = json.loads((ROOT/'assets'/'examples.json').read_bytes())
+    file = STATE/'inventory.json'
+    if not file.exists():
+        return examples
+    by_name = {}
+    for row in json.loads(file.read_bytes())['rows'].values():
+        if row['kind'] != '技能' or row['status'] not in ('已注册','手动调用'):
+            continue
+        name = row['id'].split(':')[-1].lower()
+        by_name.setdefault(name, []).append(row)
+    selected = {'_none': examples.get('_none', [])}
+    for name, rows in by_name.items():
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        phrases = list(examples.get(name, []))
+        for value in (row.get('title'), row.get('desc')):
+            if value and value != name and value not in phrases:
+                phrases.append(value[:320])
+        selected[name] = phrases
+    return selected
+
+
 def index(digest, warm):
-    # The only cacheable data is the bundled example set, never user queries.
-    source = (ROOT/'assets'/'examples.json').read_bytes()
-    key = hashlib.sha256(source+digest.encode()).hexdigest()
-    file = STATE/'skillwisp-vectors.json'
-    if file.is_file():
+    # Only skill metadata and shipped examples are embedded here. Never queries.
+    examples = samples()
+    pairs = [(k, s) for k, lines in sorted(examples.items()) for s in lines]
+    def fingerprint(name, sample):
+        return hashlib.sha256(json.dumps([digest,name,sample]).encode()).hexdigest()
+    keys = [fingerprint(*pair) for pair in pairs]
+    key = hashlib.sha256(''.join(keys).encode()).hexdigest()
+    file = STATE/'skiiil-vectors-v4.json'
+    try:
         cached = json.loads(file.read_bytes())
         if cached['key'] == key:
             return cached['rows']
+        previous = dict(zip(cached['keys'], cached['rows']))
+    except (ValueError, KeyError, OSError, TypeError):
+        previous = {}
     if not warm:
-        return []
-    pairs = [(k, s) for k, examples in json.loads(source).items() for s in examples]
-    vectors = encode([s for _, s in pairs], 60)
-    rows = [[k, v] for (k, _), v in zip(pairs, vectors)]
+        return [previous[k] for k in keys if k in previous]
+    missing = [(k,pair) for k,pair in zip(keys,pairs) if k not in previous]
+    for start in range(0,len(missing),24):
+        batch = missing[start:start+24]
+        vectors = encode([pair[1] for _,pair in batch], 45)
+        previous.update({k:[pair[0],v] for (k,pair),v in zip(batch,vectors)})
+    rows = [previous[k] for k in keys]
     STATE.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as f:
-        json.dump(dict(key=key, rows=rows), f)
-    os.replace(f.name, file)
+    with tempfile.NamedTemporaryFile('w',dir=STATE,delete=False) as f:
+        json.dump(dict(key=key,keys=keys,rows=rows),f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,file)
     return rows
 
 
@@ -74,7 +110,7 @@ def nearest(rows, texts):
             scores[k] = max(scores.get(k, -1), sum(a*b for a, b in zip(vec, v)))
         pair = sorted(scores.items(), key=lambda v: -v[1])[:2]
         k, best = pair[0]
-        gap = best-pair[1][1]
+        gap = best-pair[1][1] if len(pair)>1 else 0
         result.append({'name': k, 'score': round(best, 4), 'margin': round(gap, 4)})
     return result
 
