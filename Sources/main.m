@@ -289,6 +289,15 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
 }
 - (void)suggestDraft {
     if(![self focused]||!editor)return;
+    // 中文输入法拼音预编辑（下划线未上屏）期间暂不抢弹浮条，等选字上屏后再从容提示
+    id marked=get(editor,CFSTR("AXMarkedTextRange"));
+    if(marked&&CFGetTypeID((__bridge CFTypeRef)marked)==AXValueGetTypeID()){
+        CFRange mr={0,0};
+        if(AXValueGetValue((__bridge AXValueRef)marked,kAXValueCFRangeType,&mr)&&mr.length>0){
+            wait=[NSTimer scheduledTimerWithTimeInterval:.45 repeats:NO block:^(NSTimer *t){[self suggestDraft];}];
+            return;
+        }
+    }
     NSNumber *count=get(editor,kAXNumberOfCharactersAttribute);
     if(!count)return;
     observedLength=count.integerValue;

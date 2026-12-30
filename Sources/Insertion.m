@@ -176,24 +176,6 @@ static NSRect elementRect(AXUIElementRef el) {
     AXValueGetValue((__bridge AXValueRef)s, kAXValueCGSizeType, &sz);
     return (NSRect){pt, sz};
 }
-static BOOL clickScreenPoint(NSRect axBox) {
-    if (NSIsEmptyRect(axBox) || axBox.size.width < 10 || axBox.size.height < 10) return NO;
-    CGPoint pt = CGPointMake(axBox.origin.x + MIN(48.0, axBox.size.width * 0.25),
-                             axBox.origin.y + axBox.size.height * 0.5);
-    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, pt, kCGMouseButtonLeft);
-    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, pt, kCGMouseButtonLeft);
-    if (!down || !up) {
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
-        return NO;
-    }
-    CGEventPost(kCGHIDEventTap, down);
-    usleep(18000);
-    CGEventPost(kCGHIDEventTap, up);
-    CFRelease(down);
-    CFRelease(up);
-    return YES;
-}
 static BOOL textMatchesSkillOrTitle(NSString *raw, NSString *sigil, NSString *skillName, NSString *skillTitle) {
     if (textMatchesSkill(raw, sigil, skillName)) return YES;
     if (![raw isKindOfClass:NSString.class] || !skillTitle.length) return NO;
@@ -201,24 +183,24 @@ static BOOL textMatchesSkillOrTitle(NSString *raw, NSString *sigil, NSString *sk
     NSString *tl = skillTitle.lowercaseString;
     return [t isEqual:tl] || [t hasPrefix:[tl stringByAppendingString:@" "]];
 }
-/// 通过 O(1) 坐标命中探测主输入框正上方弹出的补全菜单（不受长对话历史节点数影响），
-/// 校验命中文本精确匹配目标技能后，执行 AXPressAction 或精准点击落定为原生胶囊。
-/// 严禁盲发 Tab 或 Return，避免把 Codex 焦点踢出输入框导致补全列表瞬间闪没。
-static int clickCompletionByHitTest(AXUIElementRef field, pid_t pid, NSString *sigil, NSString *skillName, NSString *skillTitle, BOOL (^isCollapsed)(void)) {
+/// 只读探测主输入框正上方是否正打开着匹配目标技能名/标题的原生补全浮层。
+/// 若浮层节点支持 AXPressAction 则返回该节点供无损触发；绝不移动物理鼠标或合成鼠标点击。
+static BOOL findActiveCompletionPopup(AXUIElementRef field, pid_t pid, NSString *sigil, NSString *skillName, NSString *skillTitle, id *outPressable) {
+    if (outPressable) *outPressable = nil;
     NSRect fr = elementRect(field);
-    if (NSIsEmptyRect(fr)) return 0;
+    if (NSIsEmptyRect(fr)) return NO;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
-    if (!app) return 0;
+    if (!app) return NO;
     AXUIElementSetMessagingTimeout(app, 0.15);
     id fieldObj = (__bridge id)field;
 
-    // 采样覆盖 Antigravity（dy=24..64）与带「此计算机|选择项目」顶条的 Codex（dy=62..108）
-    CGFloat dyList[5] = {26.0, 46.0, 66.0, 86.0, 106.0};
+    // 采样覆盖 Antigravity（dy=24..64）与 Codex（dy=36..106）正上方补全栏
+    CGFloat dyList[6] = {24.0, 40.0, 58.0, 76.0, 94.0, 112.0};
     CGFloat dxList[2] = {MIN(85.0, fr.size.width * 0.2), MIN(180.0, fr.size.width * 0.45)};
-    int found = 0;
+    BOOL found = NO;
 
-    for (int yi = 0; yi < 5 && found < 2; yi++) {
-        for (int xi = 0; xi < 2 && found < 2; xi++) {
+    for (int yi = 0; yi < 6 && !found; yi++) {
+        for (int xi = 0; xi < 2 && !found; xi++) {
             float sx = (float)(fr.origin.x + dxList[xi]);
             float sy = (float)(fr.origin.y - dyList[yi]);
             if (sy < 10.0f) continue;
@@ -227,7 +209,6 @@ static int clickCompletionByHitTest(AXUIElementRef field, pid_t pid, NSString *s
             id hitObj = CFBridgingRelease(hit);
             if ([hitObj isEqual:fieldObj] || isDescendant(hitObj, fieldObj)) continue;
 
-            // 沿命中节点向上最多检查 5 层，确认该浮层项文本精确匹配目标技能名或标题
             id matchedNode = nil;
             id pressable = nil;
             id cur = hitObj;
@@ -258,125 +239,55 @@ static int clickCompletionByHitTest(AXUIElementRef field, pid_t pid, NSString *s
                 }
                 if (matchedNode && pressable) break;
             }
-
             if (matchedNode) {
-                found = 1;
-                if (pressable && AXUIElementPerformAction((__bridge AXUIElementRef)pressable, kAXPressAction) == kAXErrorSuccess) {
-                    usleep(75000);
-                    if (isCollapsed()) { found = 2; break; }
-                }
-                NSRect clickBox = elementRect((__bridge AXUIElementRef)(pressable ?: matchedNode));
-                if (NSIsEmptyRect(clickBox)) clickBox = NSMakeRect(sx - 12, sy - 10, 40, 20);
-                if (clickScreenPoint(clickBox)) {
-                    usleep(85000);
-                    if (isCollapsed()) { found = 2; break; }
-                }
+                found = YES;
+                if (outPressable) *outPressable = pressable;
             }
         }
     }
     CFRelease(app);
     return found;
 }
-/// 在宿主窗口的补全弹窗中查找匹配目标技能的候选项，并通过 AXPressAction / 精准点击落定为原生胶囊。
-/// 返回值：2=已点击落定，1=找到弹窗项但未折叠（保持弹窗停留供用户确认），0=未发现匹配弹窗项。
-static int clickCompletionItem(AXUIElementRef field, pid_t pid, NSString *sigil, NSString *skillName, NSString *skillTitle, NSString *beforeTriggerValue) {
-    NSString *rawToken = [sigil stringByAppendingString:skillName].lowercaseString;
+
+/// 在不移动鼠标的前提下，将已弹出的原生补全候选项落定为客户端自带的原生胶囊标签：
+/// 1) 优先尝试无损 AXPressAction；
+/// 2) 若未折叠（如 Codex ProseMirror 候选行），仅在四重安全锁全部满足时发送键盘确认落定胶囊。
+/// 返回值：2=已落定为原生胶囊，1=检测到候选但保持展开，0=未发现匹配弹窗项。
+static int confirmCompletionChip(AXUIElementRef field, pid_t pid, NSString *sigil, NSString *skillName, NSString *skillTitle, BOOL (^winOk)(void)) {
+    NSString *fullSeq = [sigil stringByAppendingString:skillName];
+    NSString *rawLower = fullSeq.lowercaseString;
     BOOL (^isCollapsed)(void) = ^BOOL {
         NSString *nowVal = attribute(field, kAXValueAttribute);
         if (![nowVal isKindOfClass:NSString.class]) return NO;
         if ([nowVal containsString:@"\uFFFC"]) return YES;
-        if (![nowVal.lowercaseString containsString:rawToken]) return YES;
-        return beforeTriggerValue && ![nowVal isEqual:beforeTriggerValue];
+        if (![nowVal.lowercaseString hasPrefix:rawLower]) return YES;
+        return NO;
     };
 
-    // 优先 O(1) 坐标命中探测主输入框正上方的弹出选取栏（不受长对话历史节点数限制）
-    int hitRes = clickCompletionByHitTest(field, pid, sigil, skillName, skillTitle, isCollapsed);
-    if (hitRes > 0) return hitRes;
+    id pressable = nil;
+    BOOL popupActive = findActiveCompletionPopup(field, pid, sigil, skillName, skillTitle, &pressable);
+    if (!popupActive) return 0;
 
-    id win = attribute(field, kAXWindowAttribute);
-    if (!win) return 0;
-    id fieldObj = (__bridge id)field;
-    NSRect fieldRect = elementRect(field);
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
-    id bestPress = nil;
-    NSRect bestPressRect = NSZeroRect;
-    id bestAny = nil;
-    NSRect bestAnyRect = NSZeroRect;
-    CGFloat bestDist = CGFLOAT_MAX;
-
-    for (int i = 0; stack.count && i < 1800; i++) {
-        id node = stack.lastObject;
-        [stack removeLastObject];
-        if ([node isEqual:fieldObj]) continue;
-        AXUIElementRef el = (__bridge AXUIElementRef)node;
-        NSString *role = attribute(el, kAXRoleAttribute);
-
-        BOOL matched = NO;
-        CFStringRef attrs[3] = {kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute};
-        for (int a = 0; a < 3; a++) {
-            id v = attribute(el, attrs[a]);
-            if ([v isKindOfClass:NSString.class] && textMatchesSkillOrTitle(v, sigil, skillName, skillTitle)) {
-                matched = YES;
-                break;
-            }
-        }
-        if (matched && !isDescendant(node, fieldObj)) {
-            NSRect nr = elementRect(el);
-            CGFloat dist = NSIsEmptyRect(nr) || NSIsEmptyRect(fieldRect)
-                ? 9999.0
-                : fabs(NSMidY(nr) - NSMinY(fieldRect)) + fabs(NSMinX(nr) - NSMinX(fieldRect)) * 0.25;
-            if (dist < 420.0) {
-                id clickable = nil;
-                NSRect clickRect = nr;
-                id cur = node;
-                for (int up = 0; up < 4 && cur; up++, cur = attribute((__bridge AXUIElementRef)cur, kAXParentAttribute)) {
-                    AXUIElementRef cel = (__bridge AXUIElementRef)cur;
-                    NSString *cr = attribute(cel, kAXRoleAttribute);
-                    if (supportsPress(cel) || [@[@"AXMenuItem", @"AXButton", @"AXRow"] containsObject:cr]) {
-                        clickable = cur;
-                        NSRect crRect = elementRect(cel);
-                        if (!NSIsEmptyRect(crRect)) clickRect = crRect;
-                        break;
-                    }
-                }
-                if (clickable && dist < bestDist) {
-                    bestDist = dist;
-                    bestPress = clickable;
-                    bestPressRect = clickRect;
-                } else if (!bestAny && dist < 360.0) {
-                    bestAny = node;
-                    bestAnyRect = nr;
-                }
-            }
-        }
-
-        if (![@[@"AXStaticText", @"AXImage"] containsObject:role]) {
-            NSArray *kids = attribute(el, kAXChildrenAttribute);
-            if ([kids isKindOfClass:NSArray.class] && kids.count) {
-                [stack addObjectsFromArray:kids];
-            }
-        }
+    // 方式 1：Antigravity 等支持 AXPressAction 的菜单项直接无损触发
+    if (pressable && AXUIElementPerformAction((__bridge AXUIElementRef)pressable, kAXPressAction) == kAXErrorSuccess) {
+        usleep(75000);
+        if (isCollapsed()) return 2;
     }
 
-    if (bestPress) {
-        if (AXUIElementPerformAction((__bridge AXUIElementRef)bestPress, kAXPressAction) == kAXErrorSuccess) {
-            usleep(75000);
-            if (isCollapsed()) return 2;
-        }
-        if (clickScreenPoint(bestPressRect)) {
-            usleep(85000);
-            if (isCollapsed()) return 2;
-        }
-        return 1;
+    // 方式 2：Codex ProseMirror 等需键盘确认的菜单项——执行严格四重安全锁校验后再确认
+    NSString *curVal = attribute(field, kAXValueAttribute);
+    CFRange sel = {0, 0};
+    BOOL hasSel = ReadSelectionRange((__bridge id)field, &sel);
+    BOOL prefixOk = [curVal isKindOfClass:NSString.class] && [curVal.lowercaseString hasPrefix:rawLower];
+    BOOL caretAtTokenEnd = hasSel && sel.length == 0 && sel.location == (CFIndex)fullSeq.length;
+    id dummy = nil;
+    // 发送前瞬间二次复验正上方匹配候选浮层依然处于打开状态
+    if (winOk() && prefixOk && caretAtTokenEnd && findActiveCompletionPopup(field, pid, sigil, skillName, skillTitle, &dummy)) {
+        postKey(pid, 36, 0, nil);
+        usleep(85000);
+        if (isCollapsed()) return 2;
     }
-    if (bestAny) {
-        if (clickScreenPoint(bestAnyRect)) {
-            usleep(85000);
-            if (isCollapsed()) return 2;
-        }
-        return 1;
-    }
-    return 0;
+    return 1;
 }
 static BOOL postMoveToStart(pid_t pid) {
     // macOS 标准文首导航键：Cmd + UpArrow（keyCode 126），仅移动光标，绝不触发发送或修改文本
@@ -492,14 +403,13 @@ BOOL ApplyInsertionChunks(id field, pid_t pid, NSDictionary *edit, BOOL (^stillV
             usleep(i == 0 ? 55000 : 12000);
         }
 
-        // 等待 160 ms 让 React/ProseMirror 完成列表过滤，再轮询最多 3 次点选原生胶囊
+        // 等待 160 ms 让 React/ProseMirror 完成列表过滤，再轮询最多 3 次无抢鼠标落定原生胶囊
         NSString *skillTitle = [[edit[@"steps"] firstObject] isKindOfClass:NSDictionary.class]
             ? [edit[@"steps"] firstObject][@"title"] : nil;
-        NSString *typedVal = attribute(f, kAXValueAttribute);
         usleep(160000);
         int pickRes = 0;
         for (int tries = 0; tries < 3 && winOk(); tries++) {
-            pickRes = clickCompletionItem(f, pid, sigil, skillName, skillTitle, typedVal);
+            pickRes = confirmCompletionChip(f, pid, sigil, skillName, skillTitle, winOk);
             if (pickRes == 2) break;
             usleep(90000);
         }
