@@ -1,0 +1,17 @@
+[package]
+name = "skiiil-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "skiiil_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+serde = "1.0"
+serde_json = "1.0"
+skiiil-core = { path = "../skiiil-core" }
+
+[dev-dependencies]
+tempfile = "3.13"

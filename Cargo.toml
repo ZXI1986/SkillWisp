@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/skiiil-core",
+    "core/skiiil-ffi",
+]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
