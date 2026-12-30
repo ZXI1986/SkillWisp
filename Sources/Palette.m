@@ -45,17 +45,68 @@ static void appear(NSPanel *p,NSRect r){
         [p.animator setAlphaValue:1];if(move)[p.animator setFrame:r display:YES];
     } completionHandler:nil];
 }
+@interface DraggableBubbleButton : NSButton
+@property(copy) void (^onDragged)(void);
+@property(copy) void (^onReset)(void);
+@end
+@implementation DraggableBubbleButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint start = [NSEvent mouseLocation];
+    NSEvent *next = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp];
+    if (next.type == NSEventTypeLeftMouseDragged) {
+        NSPoint cur = [NSEvent mouseLocation];
+        if (hypot(cur.x - start.x, cur.y - start.y) > 3.0) {
+            [self.window performWindowDragWithEvent:event];
+            if (_onDragged) _onDragged();
+            return;
+        }
+    }
+    if (self.target && self.action) {
+        [NSApp sendAction:self.action to:self.target from:self];
+    }
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    NSMenu *m = [NSMenu new];
+    NSMenuItem *item = [m addItemWithTitle:@"恢复默认位置" action:@selector(resetPos:) keyEquivalent:@""];
+    item.target = self;
+    [NSMenu popUpContextMenu:m withEvent:event forView:self];
+}
+- (void)resetPos:(id)sender { if (_onReset) _onReset(); }
+@end
+
 @implementation Capsule {
-    NSButton *button;
+    DraggableBubbleButton *button;
     NSUInteger generation;
+    NSRect baseFrame, lastAnchor;
 }
 - (instancetype)init{
     if((self=[super initWithContentRect:NSMakeRect(0,0,136,36) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO])){
+        self.movableByWindowBackground=YES;
         NSView *body=surface(self,18);
-        button=[NSButton buttonWithTitle:@"" target:self action:@selector(clicked:)];
-        button.frame=NSInsetRect(body.bounds,10,0);button.bordered=NO;button.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        button=[[DraggableBubbleButton alloc]initWithFrame:NSInsetRect(body.bounds,10,0)];
+        button.title=@"";button.target=self;button.action=@selector(clicked:);
+        button.bordered=NO;button.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
         button.image=[NSImage imageWithSystemSymbolName:@"sparkles" accessibilityDescription:nil];
         button.imagePosition=NSImageLeading;button.contentTintColor=NSColor.controlAccentColor;
+        __weak Capsule *weakSelf=self;
+        button.onDragged=^{
+            Capsule *c=weakSelf;if(!c)return;
+            NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+            [ud setBool:YES forKey:@"BubbleHasCustomOffset"];
+            [ud setDouble:c.frame.origin.x-c->baseFrame.origin.x forKey:@"BubbleOffsetX"];
+            [ud setDouble:c.frame.origin.y-c->baseFrame.origin.y forKey:@"BubbleOffsetY"];
+        };
+        button.onReset=^{
+            Capsule *c=weakSelf;if(!c)return;
+            NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+            [ud removeObjectForKey:@"BubbleHasCustomOffset"];
+            [ud removeObjectForKey:@"BubbleOffsetX"];
+            [ud removeObjectForKey:@"BubbleOffsetY"];
+            if(c.visible&&!NSIsEmptyRect(c->lastAnchor)){
+                [c setFrame:c->baseFrame display:YES animate:YES];
+            }
+        };
         [body addSubview:button];
     }return self;
 }
@@ -79,12 +130,25 @@ static NSRect positionBubble(NSRect anchor,NSSize size){
     return NSMakeRect(round(x),round(y),size.width,size.height);
 }
 - (void)show:(NSString *)label anchor:(NSRect)anchor{
-    generation++;
+    generation++;lastAnchor=anchor;
     button.title=[@"  " stringByAppendingString:label];
     CGFloat needed=MAX(136,ceil([button.title sizeWithAttributes:@{NSFontAttributeName:button.font}].width)+48);
     NSRect f=self.frame;f.size.width=MIN(240,needed);
     button.frame=NSMakeRect(10,0,f.size.width-20,f.size.height);
-    self.ignoresMouseEvents=NO;appear(self,positionBubble(anchor,f.size));
+    baseFrame=positionBubble(anchor,f.size);
+    NSRect dest=baseFrame;
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    if([ud boolForKey:@"BubbleHasCustomOffset"]){
+        CGFloat dx=[ud doubleForKey:@"BubbleOffsetX"],dy=[ud doubleForKey:@"BubbleOffsetY"];
+        NSPoint shifted=NSMakePoint(baseFrame.origin.x+dx,baseFrame.origin.y+dy);
+        NSScreen *screen=NSScreen.mainScreen;
+        for(NSScreen *s in NSScreen.screens)if(NSPointInRect(NSMakePoint(shifted.x+f.size.width/2,shifted.y+f.size.height/2),s.frame)){screen=s;break;}
+        NSRect safe=NSInsetRect(screen.visibleFrame,12,12);
+        dest=NSMakeRect(round(MAX(NSMinX(safe),MIN(shifted.x,NSMaxX(safe)-f.size.width))),
+                        round(MAX(NSMinY(safe),MIN(shifted.y,NSMaxY(safe)-f.size.height))),
+                        f.size.width,f.size.height);
+    }
+    self.ignoresMouseEvents=NO;appear(self,dest);
 }
 - (void)dismiss{
     if(!self.visible||self.ignoresMouseEvents)return;
