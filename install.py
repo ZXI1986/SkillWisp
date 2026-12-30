@@ -97,13 +97,18 @@ def link_center(folder, release, target):
     if not saved.exists() or LAUNCHER.is_symlink():
         return
     text = saved.read_text()
-    old = "info.get('CFBundleShortVersionString')=='0.3.0'"
-    new = "info.get('CFBundleShortVersionString') in ('0.3.0', '0.4.0')"
+    guards = (
+        "info.get('CFBundleShortVersionString')=='0.3.0'",
+        "info.get('CFBundleShortVersionString') in ('0.3.0', '0.4.0')",
+        "info.get('CFBundleShortVersionString') in ('0.3.0', '0.4.0', '0.5.0')",
+    )
     paths = ["Path.home()/'Applications/"+name+".app/Contents'" for name in ('SkillWisp','skiiil')]
-    if (sum(text.count(t) for t in paths)!=1 or text.count(old)+text.count(new)!=1
+    if (sum(text.count(t) for t in paths)!=1 or sum(text.count(g) for g in guards)!=1
             or 'io.github.zxi1986.SkillWisp' not in text):
         return
-    replacement = text.replace(old,new) if release=='0.4.0' else text.replace(new,old)
+    current_guard = next(g for g in guards if g in text)
+    target_guard = guards[2] if release=='0.5.0' else guards[1] if release=='0.4.0' else guards[0]
+    replacement = text.replace(current_guard, target_guard)
     replacement = replacement.replace(next(t for t in paths if t in text),
                                       "Path.home()/'Applications/"+target.name+"/Contents'")
     if replacement == text:
