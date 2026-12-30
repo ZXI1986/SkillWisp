@@ -61,9 +61,30 @@ static void appear(NSPanel *p,NSRect r){
 }
 - (BOOL)canBecomeKeyWindow{return NO;}
 - (void)clicked:(id)sender{if(_action)_action();}
+static NSRect positionBubble(NSRect anchor,NSSize size){
+    if(NSIsEmptyRect(anchor))return position(anchor,size);
+    CGFloat screenTop=NSMaxY(NSScreen.screens.firstObject.frame);
+    NSRect parent=NSMakeRect(anchor.origin.x,screenTop-NSMaxY(anchor),anchor.size.width,anchor.size.height);
+    NSScreen *screen=NSScreen.mainScreen;
+    for(NSScreen *s in NSScreen.screens)if(NSPointInRect(NSMakePoint(NSMidX(parent),NSMidY(parent)),s.frame)){screen=s;break;}
+    NSRect safe=NSInsetRect(screen.visibleFrame,12,12);
+    // 避让输入框正上方（系统斜杠/美元补全选取栏区域）：优先放输入框右下方，下方无空间时放到右上角高位
+    CGFloat x=NSMaxX(parent)-size.width;
+    CGFloat y=NSMinY(parent)-size.height-8;
+    if(y<NSMinY(safe)){
+        y=NSMaxY(parent)+60;
+    }
+    x=MAX(NSMinX(safe),MIN(x,NSMaxX(safe)-size.width));
+    y=MAX(NSMinY(safe),MIN(y,NSMaxY(safe)-size.height));
+    return NSMakeRect(round(x),round(y),size.width,size.height);
+}
 - (void)show:(NSString *)label anchor:(NSRect)anchor{
-    generation++;button.title=[@"  " stringByAppendingString:label];
-    self.ignoresMouseEvents=NO;appear(self,position(anchor,self.frame.size));
+    generation++;
+    button.title=[@"  " stringByAppendingString:label];
+    CGFloat needed=MAX(136,ceil([button.title sizeWithAttributes:@{NSFontAttributeName:button.font}].width)+48);
+    NSRect f=self.frame;f.size.width=MIN(240,needed);
+    button.frame=NSMakeRect(10,0,f.size.width-20,f.size.height);
+    self.ignoresMouseEvents=NO;appear(self,positionBubble(anchor,f.size));
 }
 - (void)dismiss{
     if(!self.visible||self.ignoresMouseEvents)return;
