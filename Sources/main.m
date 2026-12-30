@@ -479,14 +479,18 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     }
     [defaults setObject:[ids subarrayWithRange:NSMakeRange(0,MIN(8,ids.count))] forKey:@"Recent"];
 }
-- (void)offerCopy:(NSArray *)items hold:(BOOL)hold {
+- (void)offerCopyText:(NSString *)text fallbackItems:(NSArray *)items hold:(BOOL)hold {
     NSAlert *alert=[NSAlert new];alert.messageText=@"无法安全加入草稿";
     alert.informativeText=@"请重新聚焦原主输入框再试，或仅复制技能提示词。";
     [alert addButtonWithTitle:@"取消"];[alert addButtonWithTitle:@"复制提示词"];
     if([alert runModal]==NSAlertSecondButtonReturn){
+        NSString *copyStr=text.length?text:Instruction(items,hold);
         NSPasteboard *board=NSPasteboard.generalPasteboard;
-        [board clearContents];[board setString:Instruction(items,hold) forType:NSPasteboardTypeString];
+        [board clearContents];[board setString:copyStr forType:NSPasteboardTypeString];
     }
+}
+- (void)offerCopy:(NSArray *)items hold:(BOOL)hold {
+    [self offerCopyText:nil fallbackItems:items hold:hold];
 }
 - (void)insertItems:(NSArray *)items pending:(NSArray *)pending hold:(BOOL)hold before:(NSString *)before {
     if(writing||![self focused]||!trusted()||!core||!activeHost)return;
@@ -524,10 +528,16 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     if([edit[@"unchanged"] boolValue]){[bubble show:@"已在草稿中" anchor:bounds(group)];[self armDismiss];return;}
 
     writing=YES;
+    NSString *failReason=nil;
     BOOL ok=ApplyInsertionChunks(field,owner.processIdentifier,edit,^BOOL{
         return valid();
-    });
-    if(!ok){writing=NO;[self record:@"目标或选区无法确认"];[self offerCopy:items hold:hold];return;}
+    },&failReason);
+    if(!ok){
+        writing=NO;
+        [self record:failReason?:@"目标或选区无法确认"];
+        [self offerCopyText:edit[@"insert"] fallbackItems:items hold:hold];
+        return;
+    }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         self->writing=NO;
