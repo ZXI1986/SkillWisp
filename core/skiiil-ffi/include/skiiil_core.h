@@ -61,6 +61,9 @@ bool skiiil_bind_project(SkiiilHandle *handle,
 /* 热加载 preferences.json / workflows.json / recommendation.json */
 bool skiiil_reload_config(SkiiilHandle *handle);
 
+/* 为全部有技能的启用宿主增量预热本机向量缓存，返回 { host_id: ready_bool } */
+char *skiiil_warm_vectors(SkiiilHandle *handle);
+
 #ifdef __cplusplus
 }
 #endif

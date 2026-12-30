@@ -152,6 +152,52 @@ impl SkiiilEngine {
         report
     }
 
+    /// 对所有已同步且存在技能的启用宿主，使用本机已有 Embedding 服务增量预热向量缓存。
+    pub fn warm_local_vectors(&mut self) -> HashMap<String, bool> {
+        let mut status = HashMap::new();
+        if self.router.config.mode == "light" {
+            return status;
+        }
+        let report = match &self.last_probe {
+            Some(r) => r.clone(),
+            None => self.probe_models(),
+        };
+        let Some(provider) = report
+            .providers
+            .iter()
+            .find(|p| p.selected_embedding.is_some())
+        else {
+            return status;
+        };
+        for profile in self.hosts.enabled_hosts() {
+            let Some(cat) = self.catalogs.get(&profile.id) else {
+                continue;
+            };
+            if cat.usable_count() == 0 {
+                continue;
+            }
+            let ok = self
+                .router
+                .semantic_match_local(
+                    provider,
+                    &profile.id,
+                    &cat.rows,
+                    &self.examples,
+                    &[],
+                    true,
+                )
+                .is_some();
+            // 当 queries 为空时 semantic_match_local 写完缓存会返回 None，检查缓存文件存在即可确认就绪
+            let cache_ready = ok
+                || self
+                    .state_dir
+                    .join(format!("skiiil-vectors-{}-v5.json", profile.id))
+                    .is_file();
+            status.insert(profile.id.clone(), cache_ready);
+        }
+        status
+    }
+
     pub fn bind_project(&mut self, key: SessionKey, project_dir: PathBuf) -> bool {
         let Some(profile) = self.hosts.get(&key.host_id).cloned() else {
             return false;

@@ -765,7 +765,7 @@ pub fn recommend(
     static AMBIG_RE: OnceLock<Regex> = OnceLock::new();
     let design_re = DESIGN_RE.get_or_init(|| Regex::new(r"界面|页面|排版|视觉|外观|样式|浮条|弹窗|布局|配色|控件|菜单|导航栏|网页").unwrap());
     let dissat_re = DISSAT_RE.get_or_init(|| {
-        Regex::new(r"(?i)不够|老气|过时|难看|太土|很土|不好看|不太好看|不协调|不美观|太乱|有点乱|有点土|太挤|很挤|凌乱|拥挤|粗糙|杂乱|违和|别扭|不舒服|不精致|不优雅|太丑|像半成品|廉价感|乱糟糟|丑|cluttered|ugly|looksdated").unwrap()
+        Regex::new(r"(?i)不够|老气|过时|难看|太土|很土|不好看|不太好看|不协调|不美观|太乱|有点乱|有点土|太挤|很挤|凌乱|拥挤|粗糙|杂乱|违和|别扭|不舒服|不精致|不优雅|太丑|像半成品|廉价感|乱糟糟|丑|有问题|有毛病|不太行|不行|很差|太差|不对劲|怪怪的|不好用|体验差|交互差|cluttered|ugly|looksdated").unwrap()
     });
     let no_design_re = NO_DESIGN_RE.get_or_init(|| Regex::new(r"不要.{0,6}(设计|美化|改界面|改ui)|不需要.{0,4}(设计|美化)|只是举例|只是测试|举个例子").unwrap());
     let ambig_re = AMBIG_RE.get_or_init(|| Regex::new(r"不太对|怎么办|总觉得|不方便|太麻烦|看不懂|不够|怎么弄|有点怪").unwrap());

@@ -244,6 +244,7 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     id matchedContainer=nil;
     NSString *diag=nil;
     if(!HostMatchComposer(f,activeHost,&matchedContainer,&diag)){
+        if(diag.length)composerDiag=diag;
         return;
     }
     editor=f;
@@ -794,12 +795,23 @@ static OSStatus hot(EventHandlerCallRef ref,EventRef event,void *ptr){
     if(!core)return;
     [backend addOperationWithBlock:^{
         id report=takeFFIJSON(skiiil_probe_models(self->core));
+        NSString *summary=[report isKindOfClass:NSDictionary.class]?(report[@"summary"]?:@"内置规则 + BM25"):@"内置规则 + BM25";
+        BOOL hasLocal=[report isKindOfClass:NSDictionary.class]&&[report[@"active_tier"] isEqual:@"l2_local_service"];
         dispatch_async(dispatch_get_main_queue(),^{
-            if([report isKindOfClass:NSDictionary.class]){
-                self->modelStatus=report[@"summary"]?:@"内置规则 + BM25";
-            }
+            self->modelStatus=hasLocal?[summary stringByAppendingString:@" · 正在预热向量索引"]:summary;
             [self loadLibrary];
         });
+        if(hasLocal&&self->core){
+            id warmed=takeFFIJSON(skiiil_warm_vectors(self->core));
+            NSUInteger okCount=0;
+            if([warmed isKindOfClass:NSDictionary.class]){
+                for(NSNumber *v in [(NSDictionary *)warmed allValues])if([v boolValue])okCount++;
+            }
+            dispatch_async(dispatch_get_main_queue(),^{
+                self->modelStatus=okCount?[summary stringByAppendingString:@" · 向量索引就绪"]:summary;
+                [self loadLibrary];
+            });
+        }
     }];
 }
 - (void)setupCatalog {

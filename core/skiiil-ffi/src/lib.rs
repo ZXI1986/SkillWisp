@@ -264,3 +264,14 @@ pub extern "C" fn skiiil_reload_config(handle: *mut SkiiilHandle) -> bool {
     guard.reload_state();
     true
 }
+
+#[no_mangle]
+pub extern "C" fn skiiil_warm_vectors(handle: *mut SkiiilHandle) -> *mut c_char {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
+        return into_c_json(&serde_json::json!({}));
+    };
+    let Ok(mut guard) = h.engine.lock() else {
+        return into_c_json(&serde_json::json!({}));
+    };
+    into_c_json(&guard.warm_local_vectors())
+}

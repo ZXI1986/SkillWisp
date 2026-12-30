@@ -103,31 +103,52 @@ BOOL HostMatchComposer(id element, NSDictionary *hostProfile, id *outContainer, 
     NSRect editRect = axBounds(element);
 
     // 严禁密码框或只读控件
-    if ([subrole isEqual:@"AXSecureTextField"]) return NO;
-    id editable = axVal(element, CFSTR("AXEditable"));
-    if ([editable isKindOfClass:NSNumber.class] && ![editable boolValue]) return NO;
-
-    // 仅允许文本输入控件（AXTextArea，或具备 AXNumberOfCharacters 且可编辑的富文本区）
-    BOOL roleOk = [role isEqual:@"AXTextArea"];
-    if (!roleOk && [@[@"AXGroup", @"AXWebArea"] containsObject:role]) {
-        roleOk = [editable boolValue] && axVal(element, kAXNumberOfCharactersAttribute) != nil;
+    if ([subrole isEqual:@"AXSecureTextField"]) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 跳过密码框", hostName];
+        return NO;
     }
-    if (!roleOk) return NO;
+    id editable = axVal(element, CFSTR("AXEditable"));
+    if ([editable isKindOfClass:NSNumber.class] && ![editable boolValue]) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 非编辑区 (%@)", hostName, role ?: @"nil"];
+        return NO;
+    }
+
+    // 仅允许文本输入控件（AXTextArea，或具备 AXNumberOfCharacters / AXSelectedTextRange 且可编辑的富文本区）
+    BOOL roleOk = [role isEqual:@"AXTextArea"];
+    if (!roleOk && [@[@"AXGroup", @"AXWebArea", @"AXTextField"] containsObject:role]) {
+        BOOL hasTextCap = axVal(element, kAXNumberOfCharactersAttribute) != nil ||
+                          axVal(element, kAXSelectedTextRangeAttribute) != nil;
+        roleOk = hasTextCap && (![editable isKindOfClass:NSNumber.class] || [editable boolValue]);
+    }
+    if (!roleOk) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 焦点非输入框 (role=%@)", hostName, role ?: @"nil"];
+        return NO;
+    }
 
     CGFloat minWidth = [fp[@"min_width"] doubleValue] ?: 200.0;
-    if (editRect.size.width < minWidth || editRect.size.height < 16) return NO;
-    if (isCodeEditorOrSearch(element, editRect)) return NO;
+    if (editRect.size.width < minWidth || editRect.size.height < 14) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 尺寸不符 (%.0f×%.0f)", hostName, editRect.size.width, editRect.size.height];
+        return NO;
+    }
+    if (isCodeEditorOrSearch(element, editRect)) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 排除代码区/搜索框 (%@ %.0f×%.0f)", hostName, role, editRect.size.width, editRect.size.height];
+        return NO;
+    }
 
     NSArray *classes = axVal(element, CFSTR("AXDOMClassList"));
     NSInteger minButtons = [fp[@"min_sibling_buttons"] integerValue];
 
     // Codex 保持 0.4.0 既有严格校验（ProseMirror + 父容器 >=2 按钮）
     if ([hostId isEqual:@"codex"]) {
-        if (![classes containsObject:@"ProseMirror"]) return NO;
+        if (![classes containsObject:@"ProseMirror"]) {
+            if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 非 ProseMirror (%@)", hostName, role];
+            return NO;
+        }
         id par = axVal(element, kAXParentAttribute);
         NSRect pr = axBounds(par);
         NSInteger btns = countButtonsIn(par);
         if (pr.size.width < 264 || pr.size.height <= editRect.size.height || btns < MAX(2, minButtons)) {
+            if (outDiag) *outDiag = [NSString stringWithFormat:@"%@ · 容器按钮不足 (btns=%ld)", hostName, (long)btns];
             return NO;
         }
         if (outContainer) *outContainer = par;
@@ -139,15 +160,15 @@ BOOL HostMatchComposer(id element, NSDictionary *hostProfile, id *outContainer, 
     }
 
     // Antigravity / Claude / WorkBuddy / Custom：
-    // 沿父链向上最多 5 层寻找包含发送/操作按钮且包裹输入框的对话输入区容器，排除孤立普通文本框
+    // 沿父链向上最多 8 层寻找包含发送/操作按钮且包裹输入框的对话输入区容器，排除孤立普通文本框
     id cur = axVal(element, kAXParentAttribute);
     id matchedContainer = nil;
     NSInteger matchedButtons = 0;
-    for (int depth = 0; depth < 5 && cur; depth++, cur = axVal(cur, kAXParentAttribute)) {
+    for (int depth = 0; depth < 8 && cur; depth++, cur = axVal(cur, kAXParentAttribute)) {
         NSRect cr = axBounds(cur);
         if (cr.size.width < editRect.size.width || cr.size.height < editRect.size.height) continue;
         // 排除整窗根容器（过大会把窗口标题栏按钮误算进来）
-        if (cr.size.height > 480) break;
+        if (cr.size.height > 520) break;
         NSInteger btns = countButtonsIn(cur);
         if (btns >= MAX(1, minButtons)) {
             matchedContainer = cur;
@@ -160,6 +181,12 @@ BOOL HostMatchComposer(id element, NSDictionary *hostProfile, id *outContainer, 
     NSArray *expectedClasses = fp[@"mac_dom_classes"];
     BOOL classHint = containsClass(classes, [expectedClasses isKindOfClass:NSArray.class] ? expectedClasses : @[]);
     if (!matchedContainer && !classHint) {
+        if (outDiag) {
+            NSString *cls = [classes isKindOfClass:NSArray.class] ? [classes componentsJoinedByString:@","] : @"";
+            if (cls.length > 48) cls = [cls substringToIndex:48];
+            *outDiag = [NSString stringWithFormat:@"%@ · 未找到对话按钮容器 (%@ %.0f×%.0f cls=%@)",
+                        hostName, role, editRect.size.width, editRect.size.height, cls];
+        }
         return NO;
     }
 

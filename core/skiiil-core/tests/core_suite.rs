@@ -862,4 +862,18 @@ fn antigravity_brainstorming_discuss_and_distinct_ui_titles() {
     assert!(discuss.hold);
     assert_eq!(discuss.steps.len(), 1);
     assert_eq!(discuss.steps[0].id, "superpowers:brainstorming");
+
+    // 回归：口语「我觉得ui 有问题」直接命中 impeccable + ui-ux-pro-max
+    let ui_issue = engine.recommend_for(&RecommendRequest {
+        host_id: "antigravity".into(),
+        window_key: "agy-ui".into(),
+        draft: "我觉得ui 有问题".into(),
+        trigger: TriggerKind::DraftPause,
+        selection_text: None,
+        byok_api_key: None,
+    });
+    assert!(ui_issue.visual);
+    assert_eq!(ui_issue.steps.len(), 2);
+    assert_eq!(ui_issue.steps[0].id, "impeccable");
+    assert_eq!(ui_issue.steps[1].id, "ui-ux-pro-max");
 }
